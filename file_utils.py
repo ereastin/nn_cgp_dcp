@@ -4,8 +4,6 @@ import numpy as np
 import pandas as pd
 from functools import partial
 from itertools import product
-import earthaccess
-import boto3
 import xarray as xr
 import xarray_regrid
 import dask
@@ -516,25 +514,6 @@ def write_cesm_precip(source_ds, out_f, regrid_dict):
     precip = precip.compute()
     precip = precip.astype(np.float32)
     precip.to_netcdf(out_f, engine='netcdf4')
-
-# -----------------------------------------------------------------------------
-def cloud_data():
-    # unused atm moment, wont work for ML stuff its too slow
-    # need to look at things in the TRACMIP/Pangeo intake stuff?
-    boto3.setup_default_session(region_name='us-west-2')
-    s3_client = boto3.client('s3')
-    if (s3_client.meta.region_name != 'us-west-2'):
-        print('failed connecting to correct region')
-
-    # Authenticate using Earthdata Login prerequisite files
-    auth = earthaccess.login()
-    # Search for granule
-    results = earthaccess.search_data(
-        short_name='M2I3NVASM',  # model-level data!
-        temporal=times,
-        # bounding_box=(-110, 24, -70, 52)  # not confident this actually works
-    )
-    fnames = earthaccess.open(results)
 
 # ---------------------------------------------------------------------------------
 def open_mf(filepath, drop_vars=[], **kwargs):

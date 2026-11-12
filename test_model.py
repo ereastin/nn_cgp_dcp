@@ -11,10 +11,6 @@ import os
 import sys
 from argparse import ArgumentParser
 import numpy as np
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import seaborn as sns
 import time
 import json
 import dask
@@ -25,12 +21,9 @@ import pandas as pd
 # custom imports
 from OTPrecipDataset import OTPrecipDataset
 from Networks import *
-from InceptUNet import IRNv4UNet
-from InceptUNet3D import IRNv4_3DUNet
 from simple import Simple
 import mcs_data as mcs
-import file_utils as futils
-from analysis import *
+# from analysis import *
 from analysis_utils import *
 
 sys.path.append('/home/eastinev/ai')
@@ -301,24 +294,24 @@ Per-item mean ETS: {test_ets}
         return df_list
 
     # Plot precip from selected days
-    if PRECIP:
-        precip(complete, plot_params, model_name, note)
+    # if PRECIP:
+    #     precip(complete, plot_params, model_name, note)
 
-    # Hourly statistics
-    if HOURLY:
-        hourly_stats(complete, plot_params, model_name, note)
+    # # Hourly statistics
+    # if HOURLY:
+    #     hourly_stats(complete, plot_params, model_name, note)
 
-    # Daily statistics
-    if DAILY:
-        daily_stats(complete)
+    # # Daily statistics
+    # if DAILY:
+    #     daily_stats(complete)
 
-    # Seasonal statistics
-    if SEASONAL:
-        seasonal_stats(complete, plot_params, model_name, note)
+    # # Seasonal statistics
+    # if SEASONAL:
+    #     seasonal_stats(complete, plot_params, model_name, note)
 
-    # Annual statistics
-    if ANNUAL:
-        annual_stats(complete, plot_params, model_name, note)
+    # # Annual statistics
+    # if ANNUAL:
+    #     annual_stats(complete, plot_params, model_name, note)
 
 # ---------------------------------------------------------------------------------
 def feature_importance_stats(test_loss, all_ets, test_ets, test_pcc, good_pccs, model_name, perturb_dict, df_list):

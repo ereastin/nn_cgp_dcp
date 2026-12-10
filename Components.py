@@ -23,7 +23,7 @@ class Attn(nn.Module):
         self.gate_sig = nn.Sequential(
             Conv2(c_int, k=1, s=1, p=0, b=b),
         )
-        self.relu = nn.ReLU()
+        self.relu = nn.GELU()
         self.psi = nn.Sequential(
             Conv2(1, k=1, s=1, p=0, b=b),
             nn.Sigmoid()
@@ -43,7 +43,7 @@ class Conv3(nn.Module):
         self.res = res
         self.net = nn.Sequential(
             nn.LazyConv3d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', dilation=d, bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             #nn.NORM?3d(eps=EPS, track_running_stats=False),
             nn.Dropout3d(p=drop_p)
         )
@@ -61,7 +61,7 @@ class Conv2(nn.Module):
         self.res = res
         self.net = nn.Sequential(
             nn.LazyConv2d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', dilation=d, bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             #nn.NORM?2d(eps=EPS, track_running_stats=False),
             nn.Dropout2d(p=drop_p)
         )
@@ -79,7 +79,7 @@ class TConv3(nn.Module):
         self.p = p
         self.net = nn.Sequential(
             nn.LazyConvTranspose3d(c_out, kernel_size=k, stride=s, padding=p, output_padding=op, bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             #nn.NORM?3d(eps=EPS, track_running_stats=False),
             nn.Dropout3d(p=drop_p)
         )
@@ -93,7 +93,7 @@ class TConv2(nn.Module):
         super(TConv2, self).__init__()
         self.net = nn.Sequential(
             nn.LazyConvTranspose2d(c_out, kernel_size=k, stride=s, padding=p, output_padding=op, bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             #nn.NORM?2d(eps=EPS, track_running_stats=False),
             nn.Dropout2d(p=drop_p)
         )
@@ -108,12 +108,12 @@ class Upsample2(nn.Module):
         super(Upsample2, self).__init__()
         self.net = nn.Sequential(
             nn.LazyConv2d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             # addition of below to correct upsampling artifacts?
             nn.LazyConv2d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             nn.LazyConv2d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', bias=b),
-            nn.ReLU(),
+            nn.GELU(),
             #nn.NORM?2d(eps=EPS, track_running_stats=False),
             nn.Dropout2d(p=drop_p)
         )
@@ -128,7 +128,7 @@ class SelectionUnit2(nn.Module):
     def __init__(self, c_out):
         super(SelectionUnit2, self).__init__()
         self.net = nn.Sequential(
-            nn.ReLU(),
+            nn.GELU(),
             nn.LazyConv2d(c_out, kernel_size=1, stride=1, padding=0, bias=False),
             nn.Sigmoid()
         )
@@ -142,7 +142,7 @@ class SelectionUnit3(nn.Module):
     def __init__(self, c_out):
         super(SelectionUnit3, self).__init__()
         self.net = nn.Sequential(
-            nn.ReLU(),
+            nn.GELU(),
             nn.LazyConv3d(c_out, kernel_size=1, stride=1, padding=0, bias=False),
             nn.Sigmoid()
         )

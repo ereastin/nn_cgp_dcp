@@ -112,7 +112,7 @@ class A(nn.Module):
             Conv3(2 * base, k=3, s=1, p='same', b=b, drop_p=drop_p)
         )
         self.combine = nn.LazyConv3d(12 * base, kernel_size=1, stride=1, padding=0, bias=b)
-        self.final = nn.ReLU()
+        self.final = nn.GELU()
 
     def forward(self, x):
         b1 = self.a_b1(x)
@@ -158,7 +158,7 @@ class B(nn.Module):
         )
         self.combine = nn.LazyConv3d(24 * base, kernel_size=1, stride=1, padding=0, bias=b)
         self.final = nn.Sequential(
-            nn.ReLU(),
+            nn.GELU(),
             nn.Dropout3d(p=drop_p)
         )
 
@@ -213,7 +213,7 @@ class C(nn.Module):
         )
         self.combine = nn.LazyConv3d(48 * base, kernel_size=1, stride=1, padding=0, bias=b)
         self.final = nn.Sequential(
-            nn.ReLU(),
+            nn.GELU(),
             nn.Dropout3d(p=drop_p)
         )
 
@@ -442,25 +442,34 @@ class Simple(nn.Module):
     def forward(self, x):
         # UNet downswing
         s1 = self.s1(x)
+        s1 = F.layer_norm(s1, s1.shape[1:])
         s2 = self.s2(s1)
+        s2 = F.layer_norm(s2, s2.shape[1:])
         s3 = self.s3(s2)
+        s3 = F.layer_norm(s3, s3.shape[1:])
         s4 = self.s4(s3)
+        s4 = F.layer_norm(s4, s4.shape[1:])
 
         a = s4
         for anet in self.a_n:
             a = anet(a)
+            a = F.layer_norm(a, a.shape[1:])
 
         ra = self.ra(a)
+        ra = F.layer_norm(ra, ra.shape[1:])
 
         b = ra
         for bnet in self.b_n:
             b = bnet(b)
+            b = F.layer_norm(b, b.shape[1:])
 
         rb = self.rb(b)
+        rb = F.layer_norm(rb, rb.shape[1:])
 
         c = rb
         for cnet in self.c_n:
             c = cnet(c)
+            c = F.layer_norm(c, c.shape[1:])
 
         # bottom of the UNet
         # reshape to 2D in/out
@@ -470,13 +479,21 @@ class Simple(nn.Module):
 
         # UNet upswing
         irb = self.irb(c, b.shape[3:])
+        irb = F.layer_norm(irb, irb.shape[1:])
         ib = self.ib(irb, b)
+        ib = F.layer_norm(ib, ib.shape[1:])
         ira = self.ira(ib, a.shape[3:])
+        ira = F.layer_norm(ira, ira.shape[1:])
         ia = self.ia(ira, a)
+        ia = F.layer_norm(ia, ia.shape[1:])
         is4 = self.is4(ia, s3.shape[3:])
+        is4 = F.layer_norm(is4, is4.shape[1:])
         is3 = self.is3(is4, s3)
+        is3 = F.layer_norm(is3, is3.shape[1:])
         is2 = self.is2(is3, s1.shape[3:])
+        is2 = F.layer_norm(is2, is2.shape[1:])
         is1 = self.is1(is2, s1, x.shape[3:])
+        is1 = F.layer_norm(is1, is1.shape[1:])
 
         out = self.final(is1)
         printit('FINAL', out.shape)

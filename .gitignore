@@ -1,6 +1,6 @@
-__pycache__/*
-_logs/*
-models/*
+__pycache__/
+_logs/
+models/
 *.csv
 *.sl
 *.png

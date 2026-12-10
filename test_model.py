@@ -20,10 +20,8 @@ import pandas as pd
 
 # custom imports
 from OTPrecipDataset import OTPrecipDataset
-from Networks import *
 from simple import Simple
 import mcs_data as mcs
-# from analysis import *
 from analysis_utils import *
 
 sys.path.append('/home/eastinev/ai')
@@ -385,18 +383,17 @@ def calc_importance_stats(arr):
     return mn, md, iqr25, iqr75
 
 # ---------------------------------------------------------------------------------
-def prep_model(model_name):
-    path = os.path.join(f'./models/{model_name}/hyperparams.json')
-    with open(path, 'r') as f:
+def prep_model(hyperparams_pth, model_obj, n_channels, depth):
+    with open(hyperparams_pth, 'r') as f:
         hps = json.load(f)
-    print(f'Loading hyperparams for model {model_name}:\n {hps}')
+    print(f'Loading hyperparams for model @ {hyperparams_pth}:\n {hps}')
     Na, Nb, Nc = hps['Na'], hps['Nb'], hps['Nc']
     base = hps['base']
     lin_act = hps['lin_act']
     bias = hps['bias']
     drop_p = hps['drop_p']
 
-    return Simple(C, depth=D, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias, drop_p=drop_p, lin_act=lin_act)
+    return model_obj(n_channels, depth=depth, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias, drop_p=drop_p, lin_act=lin_act)
 
 # ---------------------------------------------------------------------------------
 def prep_loader(model_name, exp, mode='test', drop_vars=[]):
@@ -421,11 +418,10 @@ def prep_loader(model_name, exp, mode='test', drop_vars=[]):
     return test_loader
 
 # ---------------------------------------------------------------------------------
-def load_model(model, model_name, device):
-    path = os.path.join(f'./models/{model_name}/params.pth')
-    model.load_state_dict(torch.load(path, map_location=device))
+def load_model(model_inst, params_pth, device):
+    model_inst.load_state_dict(torch.load(params_pth, map_location=device))
+    return model_inst
  
-    return model
 
 # ---------------------------------------------------------------------------------
 if __name__ == '__main__': 

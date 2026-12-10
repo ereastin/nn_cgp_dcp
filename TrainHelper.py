@@ -14,7 +14,7 @@ class TrainHelper:
     def __init__(self, model_name, hyperparams={}, save_every=5):
         self.hyperparams = hyperparams
         self.save_every = save_every
-        self.model_path = f'./models/{model_name}/'
+        self.model_path = f'/home/eastinev/ai/incept/models/{model_name}/'
         self.train_loss = []
         self.val_loss = []
         self._improve_thresh = 10

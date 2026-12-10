@@ -14,6 +14,7 @@ import json
 from itertools import product
 import mcs_data as mcs
 import file_utils as futils
+from pathlib import Path
 
 ## ================================================================================
 STATS = False
@@ -71,9 +72,11 @@ class OTPrecipDataset(Dataset):
         mnths = list(range(mn_offset, mn_offset + n_months))
         wks = list(range(4))
 
-        data_splits_path = f'./models/{self.model_name}/data_splits.json'
+        model_pth = Path('/home', 'eastinev', 'ai', 'incept', 'models', self.model_name)
+        data_splits_path = model_pth / 'data_splits.json'
         if not os.path.exists(data_splits_path):
             print(f'writing data splits {data_splits_path}')
+            assert False
             futils.write_t_strs(yrs, mnths, wks, self.model_name)
         with open(data_splits_path, 'r') as f:
             print(f'loading data splits for mode {mode}: {data_splits_path}')
@@ -92,6 +95,8 @@ class OTPrecipDataset(Dataset):
                 self.t_strs = data_splits['cesm']
             case 'check':
                 self.t_strs = data_splits['all']
+            case '2021':
+                self.t_strs = futils.get_time_strs(years=[2021], months=mnths, weeks=wks) 
             case _:
                 print('Mode {mode} is not correct')
                 sys.exit(21)
@@ -104,11 +109,15 @@ class OTPrecipDataset(Dataset):
         self._stats['precipitationvar'] = []
         self._stats['Np'] = []
 
-        self.stats_pth = f'./models/{self.model_name}/norm_vars.json'
+        self.stats_pth = model_pth / 'norm_vars.json'
         if os.path.exists(self.stats_pth):
             print(f'Loading training set statistics from {self.stats_pth}')
             with open(self.stats_pth, 'r') as f:
                 self.stats = json.load(f)
+        else:
+            print(f'No stats available for this experiment: {STATS=}')
+            inp = input('continue?')
+            if inp != 'y': return
 
         print(f'''Dataset status :
               MODEL NAME: {self.model_name}
@@ -171,13 +180,13 @@ class OTPrecipDataset(Dataset):
                 sel_time=t_shift
             )
         except FileNotFoundError:
-            return None, None, time_id
-        except OSError:
+            return (None, None, time_id)  # NOTE: change to just get source, bc MSWEP doesnt exist for 2021.. for now
+        except OSError as e:
             print(source_rw_pth, target_rw_pth)
-            exit()
+            raise e
 
         if STATS:
-            return None, None, time_id
+            return (None, None, time_id)
 
         if self._RET_AS_TNSR:
             source, target = self._ret_tensor(source, target)

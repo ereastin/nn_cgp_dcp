@@ -124,7 +124,7 @@ class SqueezeNet(nn.Module):
         elif conv_index == 'full':
             self.sn = nn.Sequential(*modules)
 
-        with open(f'./models/{model_name}/norm_vars.json', 'r') as f:
+        with open(f'/home/eastinev/ai/incept/models/{model_name}/norm_vars.json', 'r') as f:
             stats = json.load(f)
             self.p_mn = stats['precipitationmn']
             self.p_std = stats['precipitationstd']

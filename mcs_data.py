@@ -121,7 +121,7 @@ def read_pixel_data(year, times):
     fnames = [f'mcstrack_{t.strftime("%Y%m%d_%H")}0000.nc' for t in times]
     data_paths = [os.path.join(pth.MCS_DATA, data_dir, f) for f in fnames]
 
-    with open('pix_lvl_vars.json', 'r') as f:
+    with open('/home/eastinev/ai/incept/pix_lvl_vars.json', 'r') as f:
         pix_vars = json.load(f)['vars']
 
     for v in KEEP_PIX:
@@ -156,8 +156,8 @@ def read_stats(year, time_id=None):
     """
     mn1, mn2, yr2 = get_months(year)
     path = os.path.join(pth.MCS_STATS, f'mcs_tracks_final_extc_{year}{mn1}01.0000_{yr2}{mn2}01.0000.nc')
-
-    with open('stats_vars.json', 'r') as f:
+    stat_path = os.path.join('/home', 'eastinev', 'ai', 'incept', 'stats_vars.json')
+    with open(stat_path, 'r') as f:
         stats_vars = json.load(f)['vars']
 
     for v in KEEP_STATS:
@@ -187,6 +187,7 @@ def get_track_stats(track):
     # shift by 6 steps for 2 extra times.?
     track = track.isel(times=~mask)  # select data-containing timesteps for all tracks
 
+    #eval_time = np.array([t if pd.Timestamp(t).hour in list(range(0, 24)) else np.datetime64('nat') for t in track['base_time'].values[()]])
     eval_time = np.array([t if pd.Timestamp(t).hour in list(range(0, 22, 3)) else np.datetime64('nat') for t in track['base_time'].values[()]])
     ## further mcs refinement..
     #formed_mask = (track['lifecycle_stage'] == 2) | (track['lifecycle_stage'] == 3) | (track['lifecycle_stage'] == 4) | (track['lifecycle_stage'] == 5)

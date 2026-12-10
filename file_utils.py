@@ -13,6 +13,7 @@ import time
 import subprocess
 import json
 sys.path.append('/home/eastinev/ai')
+from pathlib import Path
 import paths as pth
 import analysis_utils as utils
 
@@ -51,9 +52,7 @@ YEARS = list(range(1979, 1984))
 MONTHS = list(range(3, 10))
 WEEKS = list(range(4))
 
-CLOUD = False
 EXP = 'cus'
-SEASON = 'spr'
 
 DROP_VARS = ['EPV', 'SLP', 'PS', 'RH', 'PHIS', 'O3', 'QI', 'QL']
 # MCS DB is on lat(25, 51), lon(-110, -70)
@@ -360,10 +359,11 @@ def _get_files_by_time(year, month, week):
     return merra_fs, mswep_fs
 
 # -----------------------------------------------------------------------------
-def _get_merra_by_time(dt_range, N):
-    # MERRA fname: <>.YYYYMMDD.nc4
-    dt_strs = [pd.Timestamp(dt).strftime('%Y%m%d') + '.nc4' for dt in dt_range]
-    merra_base = f'MERRA2_{N}.inst3_3d_asm_Np.'
+def _get_merra_by_time(dt_range, N, ext='.nc'):
+    # MERRA fname: <>.YYYYMMDD.nc4 -- NOW CHANGED :: M2I3NPASM.YYYYMMDD.nc
+    dt_strs = [pd.Timestamp(dt).strftime('%Y%m%d') + ext for dt in dt_range]
+    #merra_base = f'MERRA2_{N}.inst3_3d_asm_Np.'
+    merra_base = 'M2I3NPASM.'
     merra_fs = [os.path.join(pth.MERRA,  merra_base + dt) for dt in dt_strs]
     return merra_fs
 
@@ -381,7 +381,7 @@ def _get_mswep_by_time(dt_range, forecast_step=0):
     dt_range += np.timedelta64(3 * forecast_step, 'h')
     # MSWEP fname: YYYYDDD.HH.nc
     dt_range = [pd.Timestamp(t).strftime('%Y%j.%H.nc') for t in dt_range]
-    mswep_fs = [os.path.join(pth.MSWEP, dt) for dt in dt_range]
+    mswep_fs = [os.path.join(pth.MSWEPv3, dt) for dt in dt_range]
     return mswep_fs
 
 # -----------------------------------------------------------------------------
@@ -406,7 +406,7 @@ def _get_filepaths(year, month, week, exp, forecast=False, cesm_exp=''):
 
     # MSWEP stuff
     if not forecast:
-        target_rw_pth = [os.path.join(base, f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc')]
+        target_rw_pth = [os.path.join(pth.SCRATCH, 'mswepv3', f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc')]
     else:
         if week == 3:
             paths = [f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc', f'P_{year}_{str(month + 1).zfill(2)}_{0}{cesm_exp}.nc']

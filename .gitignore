@@ -1,8 +1,10 @@
 __pycache__/
 _logs/
 models/
+AGENTS.md
 *.csv
 *.sl
+!train_search.sl
 *.png
 *.pdf
 .ipynb_checkpoints/

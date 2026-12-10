@@ -1,24 +1,34 @@
 #!/usr/bin/env python
 # coding: utf-8
+"""Train the precipitation-correction model.
 
+Normal training (one GPU, fixed hyperparameters):
+
+    python train.py NNall_JJA_F00h --n-epochs 500
+
+Hyperparameter search (one worker per GPU; see train_search.sl):
+
+    python train.py NNall_JJA_F00h --search --n-trials 1
+
+Each search worker takes trials from one shared Optuna study and exits, so
+Slurm decides how many run and where.  Trials write no checkpoints; only a
+normal run saves params.pth.
+"""
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import torch.optim as optim
-from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP 
-import torch.distributed as dist
-from socket import gethostname
 import numpy as np
-from datetime import timedelta
 import os
-import sys 
+import sys
 sys.path.append('/home/eastinev/ai')
 sys.path.append('/home/eastinev/ai/incept')
 import time
 import json
+from argparse import ArgumentParser
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Optuna is only needed for search mode, so keep normal training usable without it.
@@ -42,22 +52,9 @@ from loss import SqueezeNet, huber, mse, wt_mse, mae
 # =================================================================================
 # Configuration
 # =================================================================================
-model_name = 'NNall_JJA_F00h'
-MODEL_PTH = Path('/home', 'eastinev', 'ai', 'incept', 'models', model_name)
-n_epochs = 500
-exp = 'cus'  # NOTE change futils._get_filepaths to draw from mswepv3 regardless of this
-search = False  # set True to run the Optuna hyperparameter search
-n_trials = 50  # number of Optuna trials (only used when search=True)
-optuna_storage = None  # e.g. f'sqlite:///{MODEL_PTH}/optuna.db' to persist/resume the study
-ddp = False
-if 'no' in model_name:
-    drop_tmp = list(model_name.split('_')[0])[2:]
-    drop_vars = [s.replace('Q', 'QV').replace('W', 'OMEGA') for s in drop_tmp]
-else:
-    drop_vars = []
-print(f'Dropping {drop_vars}')
+DEFAULT_MODEL = 'NNall_JJA_F00h'
 MCS = True
-C, D, H, W = 6 - len(drop_vars), 28, 81, 145
+D, H, W = 28, 81, 145
 WARMUP = 8
 
 # Loss functions that used to be sampled in the random-search block.
@@ -72,6 +69,31 @@ LOSS_FNS = {
 # =================================================================================
 # Training / validation / setup helpers
 # =================================================================================
+def model_dir(model_name):
+    return Path('/home', 'eastinev', 'ai', 'incept', 'models', model_name)
+
+
+def drop_vars_for(model_name):
+    """Variables left out of the input when the model name says so (e.g. noQW_JJA_F00h)."""
+    if 'no' in model_name:
+        drop_tmp = list(model_name.split('_')[0])[2:]
+        return [s.replace('Q', 'QV').replace('W', 'OMEGA') for s in drop_tmp]
+    return []
+
+
+def setup_device():
+    """Return the one GPU this process should use."""
+    devices = [d for d in os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',') if d]
+    local_id = os.environ.get('SLURM_LOCALID')
+    if local_id is not None and len(devices) > 1:
+        # Several tasks share a node (srun --ntasks-per-node=4): each task sees all four
+        # GPUs, so take the one matching this task's node-local index.
+        os.environ['CUDA_VISIBLE_DEVICES'] = devices[int(local_id) % len(devices)]
+    elif local_id is not None and not devices:
+        os.environ['CUDA_VISIBLE_DEVICES'] = local_id
+    return torch.device('cuda')
+
+
 def train(model, device, train_loader, optimizer, loss_fn):
     try:
         losses, Ns = [], []
@@ -92,15 +114,14 @@ def train(model, device, train_loader, optimizer, loss_fn):
         raise e
         return
 
-def validate(model, device, val_loader, loss_fn, ddp=False):
+def validate(model, device, val_loader, loss_fn):
     try:
         losses, Ns = [], []
         model.eval()  # think this is OK here but make sure.?
-        val_model = model if not ddp else model.module
         with torch.no_grad():
             for i, (source, target, tt) in enumerate(val_loader):
                 source, target = source.to(device).float(), target.to(device).float()
-                out = val_model(source)
+                out = model(source)
                 loss = loss_fn(out, target)
                 losses.append(loss.item())
                 Ns.append(source.shape[0])
@@ -124,8 +145,8 @@ def prep_optimizer(model_params, lr=1e-4, wd=1e-2, opt_type='adamw'):
 
     return optimizer
 
-def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
-    n_workers = int(os.environ['SLURM_CPUS_PER_TASK'])
+def prep_loaders(exp, model_name, drop_vars=[]):
+    n_workers = int(os.environ.get('SLURM_CPUS_PER_TASK', 4))
     print(n_workers)
     prefetch = 1
     shuffle = True
@@ -133,41 +154,25 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
     train_ds = OTPrecipDataset('train', exp, model_name, shuffle=shuffle, sel_mcs=MCS, drop_vars=drop_vars)
     val_ds = OTPrecipDataset('val', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
 
-    # Create sampler
-    sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank) if ddp else None
-
     # define collate function (necessary for using datetime objs as identifiers)
     def collate(batch):
         return batch
 
     # Create training loader
-    if sampler:
-        train_loader = DataLoader(
-            train_ds,
-            batch_size=None,
-            sampler=sampler,
-            num_workers=n_workers,
-            collate_fn=collate,
-            prefetch_factor=prefetch
-        )
-    else:
-        train_loader = DataLoader(
-            train_ds,
-            batch_size=None,
-            shuffle=shuffle,
-            num_workers=n_workers,
-            collate_fn=collate,
-            prefetch_factor=prefetch,
-            persistent_workers=True
-        )
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=None,
+        shuffle=shuffle,
+        num_workers=n_workers,
+        collate_fn=collate,
+        prefetch_factor=prefetch,
+        persistent_workers=True
+    )
 
     # Create validation loader
     val_loader = DataLoader(val_ds, batch_size=None, num_workers=n_workers, collate_fn=collate, prefetch_factor=prefetch)
 
-    return train_loader, val_loader, sampler
-
-def cleanup(ddp):
-    if ddp: dist.destroy_process_group()
+    return train_loader, val_loader
 
 
 # =================================================================================
@@ -219,26 +224,34 @@ def fixed_hps():
     return hps
 
 
+class TrialHelper(TrainHelper):
+    """Search mode: same early stopping as TrainHelper, but writes nothing to models/<name>/.
+
+    Every trial would otherwise overwrite hyperparams.json, including the one that
+    belongs to a trained model.
+    """
+
+    def _save_hyperparams(self):
+        pass
+
+
 # =================================================================================
 # Single training run (one Optuna trial, or one normal run)
 # =================================================================================
-def run_training(hps, train_loader, val_loader, sampler, local_rank,
-                 rank=0, world_size=1, ddp=False, cpu_grp=None, trial=None):
+def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
+                 search, trial=None):
     base, lin_act = hps['base'], hps['lin_act']
     Na, Nb, Nc = hps['Na'], hps['Nb'], hps['Nc']
     lr, wd, drop_p, bias = hps['lr'], hps['wd'], hps['drop_p'], hps['bias']
     opt_type = hps['optim']
     loss_name = hps['loss_fn']
-    loss_fn = LOSS_FNS[loss_name] if loss_name in LOSS_FNS else SqueezeNet(model_name).to(local_rank).float()
+    loss_fn = LOSS_FNS[loss_name] if loss_name in LOSS_FNS else SqueezeNet(model_name).to(device).float()
 
     # Create model
-    model = Simple(C, depth=D, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias, drop_p=drop_p, lin_act=lin_act).to(local_rank).float()
+    model = Simple(C, depth=D, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias, drop_p=drop_p, lin_act=lin_act).to(device).float()
 
-    # dry-run for Lazy modules -- must be called before DDP init
-    model(torch.ones(1, C, D, H, W).to(local_rank))
-
-    # Convert model to DDP-accessible type for distributed training
-    if ddp: model = DDP(model, device_ids=[local_rank])
+    # Dry-run for Lazy modules so every parameter is materialised before training
+    model(torch.ones(1, C, D, H, W).to(device))
 
     # Create optimizer
     optimizer = prep_optimizer(model.parameters(), lr, wd, opt_type)
@@ -247,46 +260,27 @@ def run_training(hps, train_loader, val_loader, sampler, local_rank,
     plateau = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=2, cooldown=0, threshold=1e-3, min_lr=1e-6)
     warmup = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.1, total_iters=WARMUP)
 
-    # Create TrainHelper to manage training progress
-    helper = TrainHelper(model_name, hyperparams=hps) if rank == 0 else None
+    # Create TrainHelper to manage training progress (trials write no files to the model dir)
+    helper = TrialHelper(model_name, hyperparams=hps) if search else TrainHelper(model_name, hyperparams=hps)
 
-    # Create tensor for collecting stop training signal across GPUs
-    stop_signal = torch.tensor([0], dtype=torch.int)
     best_val = float('inf')
 
     try:
         curr_lr = lr
-        if rank == 0: t1 = time.time()
+        t1 = time.time()
         for epoch in range(1, n_epochs + 1):
-            if rank == 0: tx = time.time()
-            if ddp: sampler.set_epoch(epoch)  # necessary for DataLoaders w/DDP to correctly shuffle
+            tx = time.time()
 
             # Train epoch
-            l, n = train(model, local_rank, train_loader, optimizer, loss_fn)
+            l, n = train(model, device, train_loader, optimizer, loss_fn)
 
             # Collect training loss and validate
-            if ddp:
-                dist.barrier()
-                all_loss = [torch.zeros_like(l, device=torch.device('cpu')) for _ in range(world_size)]
-                all_n = [torch.zeros_like(n, device=torch.device('cpu')) for _ in range(world_size)]
-                dist.all_gather(all_loss, l, group=cpu_grp)
-                dist.all_gather(all_n, n, group=cpu_grp)
-                val_loss = torch.tensor([float('nan')], device=torch.device('cpu'))
-                if rank == 0:
-                    train_loss = torch.sum(torch.tensor(all_loss)) / torch.sum(torch.tensor(all_n))
-                    if torch.isfinite(train_loss):
-                        val_loss = validate(model, local_rank, val_loader, loss_fn, ddp=ddp)
-                dist.barrier()
-                dist.broadcast(val_loss, src=0, group=cpu_grp)
-                if not torch.isfinite(val_loss).item():
-                    raise ValueError(f'Non-finite loss at epoch {epoch}')
-            else:
-                train_loss = l / n
-                if not torch.isfinite(train_loss).item():
-                    raise ValueError(f'Non-finite training loss at epoch {epoch}')
-                val_loss = validate(model, local_rank, val_loader, loss_fn, ddp=ddp)
-                if not torch.isfinite(val_loss).item():
-                    raise ValueError(f'Non-finite validation loss at epoch {epoch}')
+            train_loss = l / n
+            if not torch.isfinite(train_loss).item():
+                raise ValueError(f'Non-finite training loss at epoch {epoch}')
+            val_loss = validate(model, device, val_loader, loss_fn)
+            if not torch.isfinite(val_loss).item():
+                raise ValueError(f'Non-finite validation loss at epoch {epoch}')
 
             best_val = min(best_val, float(val_loss))
 
@@ -307,138 +301,175 @@ def run_training(hps, train_loader, val_loader, sampler, local_rank,
                     curr_lr = tmp_lr
 
             # Checkpoint model
-            if ddp: dist.barrier()  # make sure all training in epoch is done before saving
-            if rank == 0:
-                helper.add(train_loss, val_loss)
-                helper.print(epoch)
-                if ddp:
-                    stop_signal = helper.checkpoint(model.module, epoch)
-                else:
-                    stop_signal = helper.checkpoint(model, epoch, search)
+            helper.add(train_loss, val_loss)
+            helper.print(epoch)
+            stop_signal = helper.checkpoint(model, epoch, search)
 
             # Check for stop training signal
-            if ddp: dist.barrier()  # make sure to not move forward with training while saving in rank0
-            if ddp: dist.all_reduce(stop_signal, op=dist.ReduceOp.SUM, group=cpu_grp)
             if stop_signal.item() > 0:
                 print(f'No improvement, stopping at epoch {epoch}', flush=True)
                 break
 
-            if rank == 0:
-                ty = time.time()
-                print(f'Epoch {epoch} done in {ty - tx} seconds', flush=True)
+            ty = time.time()
+            print(f'Epoch {epoch} done in {ty - tx} seconds', flush=True)
 
-        if rank == 0:
-            t2 = time.time()
-            print(f'Run completed in {t2 - t1}', flush=True)
+        t2 = time.time()
+        print(f'Run completed in {t2 - t1}', flush=True)
 
         return best_val
 
     finally:
-        if rank == 0 and helper is not None:
-            helper.finish(search)
+        helper.finish(search)
+
+
+# =================================================================================
+# Optuna search
+# =================================================================================
+def make_storage(spec):
+    """Journal file for a path, RDB (with heartbeat) for a database URL."""
+    if '://' in spec:  # e.g. postgresql://user:pw@host/optuna
+        return optuna.storages.RDBStorage(
+            url=spec,
+            heartbeat_interval=60,
+            grace_period=180,
+            heartbeat_stale_trial_callback=optuna.storages.RetryHeartbeatStaleTrialCallback(max_retry=1),
+        )
+    return optuna.storages.JournalStorage(optuna.storages.journal.JournalFileBackend(spec))
+
+
+def fail_stale_trials(study, hours):
+    """Mark RUNNING trials older than `hours` as failed.
+
+    Journal storage has no heartbeat, so a trial whose Slurm task was killed stays RUNNING
+    forever.  Pick `hours` larger than the Slurm --time so live trials are not marked too.
+    """
+    if not hours:
+        return
+    cutoff = datetime.now() - timedelta(hours=hours)
+    stale = [t for t in study.get_trials(deepcopy=False, states=(optuna.trial.TrialState.RUNNING,))
+             if t.datetime_start is not None and t.datetime_start < cutoff]
+    for t in stale:
+        study.tell(t.number, state=optuna.trial.TrialState.FAIL)
+        print(f'Marked stale running trial {t.number} as failed', flush=True)
+
+
+def write_best_hyperparams(study, path):
+    """Refresh the summary of the best completed trial.
+
+    Many workers run independently, so there is no single "end of search"; each worker
+    rewrites this after its trials.  Atomic replace keeps readers from seeing a half file.
+    """
+    try:
+        best = dict(study.best_trial.params)
+    except ValueError:  # no completed trials yet
+        print('No completed trials to report.', flush=True)
+        return
+    if 'Na' in best:
+        best['Nb'], best['Nc'] = 2 * best['Na'], best['Na']
+    if 'lr' in best:
+        best['max_lr'] = best['lr'] * 50
+    print(f'Best trial value: {study.best_value}', flush=True)
+    print(f'Best hyperparameters: {best}', flush=True)
+
+    tmp = path.with_name(path.name + '.tmp')
+    with open(tmp, 'w') as f:
+        json.dump({'value': study.best_value, 'params': best}, f, indent=4)
+    os.replace(tmp, path)
+
+
+def run_search(args, device, drop_vars):
+    C = 6 - len(drop_vars)
+    model_path = model_dir(args.model_name)
+    model_path.mkdir(parents=True, exist_ok=True)  # journal file needs the directory
+    storage_spec = args.storage or str(model_path / 'optuna_journal.log')
+    study = optuna.create_study(
+        study_name=args.study_name or f'{args.model_name}_search',
+        storage=make_storage(storage_spec),
+        load_if_exists=True,  # join the study if another worker created it
+        direction='minimize',
+        sampler=optuna.samplers.TPESampler(seed=args.seed, constant_liar=True),
+        pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=WARMUP),
+    )
+    fail_stale_trials(study, args.stale_hours)
+    print(f'Study {study.study_name} on {storage_spec}: {len(study.trials)} existing trials', flush=True)
+
+    # Create DataLoaders once so every Optuna trial reuses the same workers/datasets
+    train_loader, val_loader = prep_loaders(args.exp, args.model_name, drop_vars)
+
+    def objective(trial):
+        hps = suggest_hps(trial)
+        print(f'Trial {trial.number} hyperparameters: {hps}', flush=True)
+        return run_training(
+            hps, train_loader, val_loader, device, args.model_name, C, args.n_epochs,
+            search=True, trial=trial,
+        )
+
+    study.optimize(
+        objective,
+        n_trials=args.n_trials,
+        catch=(ValueError, torch.cuda.OutOfMemoryError),
+        gc_after_trial=True,
+    )
+    write_best_hyperparams(study, model_path / 'best_hyperparams.json')
 
 
 # =================================================================================
 # Main
 # =================================================================================
-print(f'Job ID: {os.environ["SLURM_JOBID"]}', flush=True)
+def parse_args(argv=None):
+    parser = ArgumentParser(description='Train, or run one Optuna search worker.')
+    parser.add_argument('model_name', nargs='?', default=DEFAULT_MODEL,
+                        help=f'model directory name (default: {DEFAULT_MODEL})')
+    parser.add_argument('-e', '--exp', default='cus', help='experiment (default: cus)')
+    parser.add_argument('--n-epochs', type=int, default=500, help='epoch cap (default: 500)')
+    parser.add_argument('-s', '--search', action='store_true',
+                        help='run as an Optuna worker against the shared study')
+    parser.add_argument('--n-trials', type=int, default=1,
+                        help='trials this worker process runs (default: 1)')
+    parser.add_argument('--storage', default=None,
+                        help='journal file path or database URL '
+                             '(default: models/<model_name>/optuna_journal.log)')
+    parser.add_argument('--study-name', default=None,
+                        help='study name (default: <model_name>_search)')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='TPE seed; leave unset when several workers run')
+    parser.add_argument('--stale-hours', type=float, default=0,
+                        help='mark RUNNING trials older than this as failed; 0 disables '
+                             '(default: 0)')
+    return parser.parse_args(argv)
 
-# Set up DDP-necessary identifications
-if ddp:
-    rank = int(os.environ['SLURM_PROCID'])
-    world_size = int(os.environ['WORLD_SIZE'])
-    gpus_per_node = int(os.environ['SLURM_GPUS_ON_NODE'])
-    assert gpus_per_node == torch.cuda.device_count()
-    print(f'Rank {rank} of {world_size} on {gethostname()} with {gpus_per_node} allocated GPUs per node', flush=True)
 
-    dist.init_process_group('nccl', rank=rank, world_size=world_size, timeout=timedelta(minutes=2))
-    if rank == 0: print(f'Init: {dist.is_initialized()}', flush=True)
-    local_rank = rank - gpus_per_node * (rank // gpus_per_node)
-    torch.cuda.set_device(local_rank)
-else:
-    world_size = 1
-    rank = 0
-    local_rank = torch.device('cuda')
+def main(argv=None):
+    args = parse_args(argv)
+    print(f'Job ID: {os.environ.get("SLURM_JOBID", "none")}', flush=True)
 
-# Create DataLoaders once so every Optuna trial reuses the same workers/datasets
-train_loader, val_loader, sampler = prep_loaders(exp, model_name, rank, world_size, ddp=ddp, drop_vars=drop_vars)
+    # Pick the GPU before anything touches CUDA
+    device = setup_device()
+    print(f'Using {device}, {torch.cuda.device_count()} visible device(s)', flush=True)
 
-# Create CPU backend for aggregating losses across GPUs
-if ddp:
-    cpu_grp = dist.new_group(backend='gloo')
-    dist.barrier()
-else:
-    cpu_grp = None
+    drop_vars = drop_vars_for(args.model_name)
+    print(f'Dropping {drop_vars}', flush=True)
 
-try:
-    if search:
-        if optuna is None:
-            raise ImportError('Optuna is required for search mode. Install it with `pip install optuna`.')
-        if ddp:
-            try:
-                from optuna_integration import TorchDistributedTrial
-            except ImportError:
-                try:
-                    from optuna.integration import TorchDistributedTrial
-                except ImportError as e:
-                    raise ImportError(
-                        'DDP search requires Optuna\'s TorchDistributedTrial. '
-                        'Install `optuna-integration` for newer Optuna versions.'
-                    ) from e
-
-        study_kwargs = dict(
-            study_name=f'{model_name}_search',
-            direction='minimize',
-            sampler=optuna.samplers.TPESampler(seed=0),
-            pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=WARMUP),
-        )
-        if optuna_storage is not None:
-            study_kwargs['storage'] = optuna_storage
-            study_kwargs['load_if_exists'] = True
-        study = optuna.create_study(**study_kwargs)
-
-        def objective(trial):
-            # In DDP mode every rank must run the same trial. rank 0 owns the real
-            # trial; the other ranks pass None and receive the sampled values.
-            if ddp:
-                trial = TorchDistributedTrial(trial if rank == 0 else None, group=cpu_grp)
-            hps = suggest_hps(trial)
-            if rank == 0:
-                print(f'Hyperparameters: {hps}', flush=True)
-            return run_training(
-                hps, train_loader, val_loader, sampler, local_rank,
-                rank=rank, world_size=world_size, ddp=ddp, cpu_grp=cpu_grp, trial=trial,
+    try:
+        if args.search:
+            if optuna is None:
+                raise ImportError('Optuna is required for search mode. Install it with `pip install optuna`.')
+            run_search(args, device, drop_vars)
+        else:
+            hps = fixed_hps()
+            print(f'Hyperparameters: {hps}', flush=True)
+            train_loader, val_loader = prep_loaders(args.exp, args.model_name, drop_vars)
+            run_training(
+                hps, train_loader, val_loader, device, args.model_name,
+                6 - len(drop_vars), args.n_epochs, search=False,
             )
 
-        study.optimize(objective, n_trials=n_trials, catch=(ValueError,))
+    except ValueError as e:
+        print(f'[ERROR]: Loss is nan with message {e}, exiting...')
+    except Exception as e:
+        print(f'[ERROR]: Main on {device} @ {time.time()} -- {e}')
+        raise e
 
-        if rank == 0:
-            print(f'Number of finished trials: {len(study.trials)}', flush=True)
-            try:
-                best = dict(study.best_trial.params)
-                if 'Na' in best:
-                    best['Nb'], best['Nc'] = 2 * best['Na'], best['Na']
-                if 'lr' in best:
-                    best['max_lr'] = best['lr'] * 50
-                print(f'Best trial value: {study.best_value}', flush=True)
-                print(f'Best hyperparameters: {best}', flush=True)
-                with open(MODEL_PTH / 'best_hyperparams.json', 'w') as f:
-                    json.dump({'value': study.best_value, 'params': best}, f, indent=4)
-            except ValueError:
-                print('No completed trials to report.', flush=True)
-    else:
-        hps = fixed_hps()
-        if rank == 0:
-            print(f'Hyperparameters: {hps}', flush=True)
-        run_training(
-            hps, train_loader, val_loader, sampler, local_rank,
-            rank=rank, world_size=world_size, ddp=ddp, cpu_grp=cpu_grp,
-        )
 
-except ValueError as e:
-    print(f'[ERROR]: Loss is nan with message {e}, exiting...')
-except Exception as e:
-    print(f'[ERROR]: Main on {local_rank} @ {time.time()} -- {e}')
-    raise e
-finally:
-    cleanup(ddp)
+if __name__ == '__main__':
+    main()

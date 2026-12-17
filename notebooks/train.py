@@ -76,7 +76,9 @@ def model_dir(model_name):
 def drop_vars_for(model_name):
     """Variables left out of the input when the model name says so (e.g. noQW_JJA_F00h)."""
     if 'no' in model_name:
-        drop_tmp = list(model_name.split('_')[0])[2:]
+        drt = model_name.split('_')[0]
+        idx = drt.find('no')
+        drop_tmp = list(drt[idx:])[2:]
         return [s.replace('Q', 'QV').replace('W', 'OMEGA') for s in drop_tmp]
     return []
 
@@ -180,11 +182,11 @@ def prep_loaders(exp, model_name, drop_vars=[]):
 # =================================================================================
 def suggest_hps(trial):
     """Sample every hyperparameter that used to live under `if search:`."""
-    base = trial.suggest_categorical('base', [6, 8, 12, 16, 24, 32])
+    base = trial.suggest_categorical('base', [4, 8, 12, 16, 24])  #[6, 8, 12, 16, 24, 32])
     lin_act = trial.suggest_categorical(
         'lin_act', [*np.linspace(0.05, 0.3, 10).tolist(), 1.0]
     )
-    Na = trial.suggest_int('Na', 1, 5)
+    Na = trial.suggest_int('Na', 1, 3)
     Nb, Nc = 2 * Na, Na
     lr = trial.suggest_categorical('lr', np.logspace(-5, -1, 20).tolist())
     max_lr = lr * 50
@@ -192,11 +194,11 @@ def suggest_hps(trial):
         'wd',
         sorted(set(np.append(np.logspace(-3, -1, 10), np.linspace(0.0, 0.5, 5)).tolist())),
     )
-    drop_p = trial.suggest_categorical('drop_p', np.linspace(0.0, 0.3, 10).tolist())
+    drop_p = trial.suggest_categorical('drop_p', np.linspace(0.0, 0.15, 5).tolist())
     bias = trial.suggest_categorical('bias', [True, False])
     # `opt_type` used to be fixed to 'adamw' in the search block; now it is tunable too.
-    opt_type = trial.suggest_categorical('optim', ['adamw', 'adam', 'sgd'])
-    loss_name = trial.suggest_categorical('loss_fn', list(LOSS_FNS))
+    opt_type = 'adamw'  #trial.suggest_categorical('optim', ['adamw', 'adam', 'sgd'])
+    loss_name = 'SqueezeNet'  #trial.suggest_categorical('loss_fn', list(LOSS_FNS))
 
     hps = {
         'base': base, 'lin_act': lin_act, 'Na': Na, 'Nb': Nb, 'Nc': Nc,

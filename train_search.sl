@@ -3,8 +3,8 @@
 #SBATCH --output=/home/eastinev/ai/incept/_logs/%x_%A_%a.out
 #SBATCH --error=/home/eastinev/ai/incept/_logs/%x_%A_%a.err
 #SBATCH --array=0-49%16
-#SBATCH --partition=medium
-#SBATCH --time=1-00:00:00
+#SBATCH --partition=short
+#SBATCH --time=01:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:1
@@ -34,4 +34,4 @@
 module load miniconda
 conda activate cusnn
 
-srun python train.py NNall_JJA_F00h --search --n-trials 1
+srun python train.py NNlimnoQW_JJA_F00h --search --n-trials 1 --stale-hours 1 --n-epochs 50

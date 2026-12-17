@@ -406,7 +406,8 @@ def _get_filepaths(year, month, week, exp, forecast=False, cesm_exp=''):
 
     # MSWEP stuff
     if not forecast:
-        target_rw_pth = [os.path.join(pth.SCRATCH, 'mswepv3', f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc')]
+        a = 'mswepv3' if cesm_exp == '' else 'cus_cesm'
+        target_rw_pth = [os.path.join(pth.SCRATCH, a, f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc')]
     else:
         if week == 3:
             paths = [f'P_{year}_{str(month).zfill(2)}_{week}{cesm_exp}.nc', f'P_{year}_{str(month + 1).zfill(2)}_{0}{cesm_exp}.nc']

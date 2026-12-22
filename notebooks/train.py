@@ -182,20 +182,22 @@ def prep_loaders(exp, model_name, drop_vars=[]):
 # =================================================================================
 def suggest_hps(trial):
     """Sample every hyperparameter that used to live under `if search:`."""
-    base = trial.suggest_categorical('base', [4, 8, 12, 16, 24])  #[6, 8, 12, 16, 24, 32])
-    lin_act = trial.suggest_categorical(
-        'lin_act', [*np.linspace(0.05, 0.3, 10).tolist(), 1.0]
-    )
-    Na = trial.suggest_int('Na', 1, 3)
+    base = trial.suggest_categorical('base', [4, 8, 12])  #[6, 8, 12, 16, 24, 32])
+    #lin_act = trial.suggest_categorical(
+    #    'lin_act', [*np.linspace(0.05, 0.3, 10).tolist(), 1.0]
+    #)
+    lin_act = 0.1
+    Na = trial.suggest_int('Na', 1, 5)
     Nb, Nc = 2 * Na, Na
     lr = trial.suggest_categorical('lr', np.logspace(-5, -1, 20).tolist())
     max_lr = lr * 50
     wd = trial.suggest_categorical(
         'wd',
-        sorted(set(np.append(np.logspace(-3, -1, 10), np.linspace(0.0, 0.5, 5)).tolist())),
+        sorted(set(np.append(np.logspace(-3, -1, 10), np.linspace(0.0, 0.2, 2)).tolist())),
     )
-    drop_p = trial.suggest_categorical('drop_p', np.linspace(0.0, 0.15, 5).tolist())
+    drop_p = 0.0  #trial.suggest_categorical('drop_p', np.linspace(0.0, 0.1, 3).tolist())
     bias = trial.suggest_categorical('bias', [True, False])
+    #bias = True
     # `opt_type` used to be fixed to 'adamw' in the search block; now it is tunable too.
     opt_type = 'adamw'  #trial.suggest_categorical('optim', ['adamw', 'adam', 'sgd'])
     loss_name = 'SqueezeNet'  #trial.suggest_categorical('loss_fn', list(LOSS_FNS))
@@ -259,8 +261,10 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
     optimizer = prep_optimizer(model.parameters(), lr, wd, opt_type)
 
     # Create scheduler
-    plateau = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=2, cooldown=0, threshold=1e-3, min_lr=1e-6)
+    # plateau = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=2, cooldown=0, threshold=1e-3, min_lr=1e-6)
     warmup = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.1, total_iters=WARMUP)
+    cosine = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_epochs - WARMUP, min_eta=1e-6)
+    scheduler = optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[WARMUP])
 
     # Create TrainHelper to manage training progress (trials write no files to the model dir)
     helper = TrialHelper(model_name, hyperparams=hps) if search else TrainHelper(model_name, hyperparams=hps)
@@ -293,14 +297,15 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
                     raise optuna.TrialPruned()
 
             # Step LR scheduler
-            if epoch < WARMUP:
-                warmup.step()
-            else:
-                plateau.step(val_loss)
-                tmp_lr = plateau.get_last_lr()[0]
-                if tmp_lr != curr_lr:
-                    print(f'Learning rate update on plateau at epoch {epoch}: {curr_lr} -> {tmp_lr}', flush=True)
-                    curr_lr = tmp_lr
+            scheduler.step()
+            # if epoch < WARMUP:
+            #     warmup.step()
+            # else:
+            #     plateau.step(val_loss)
+            #     tmp_lr = plateau.get_last_lr()[0]
+            #     if tmp_lr != curr_lr:
+            #         print(f'Learning rate update on plateau at epoch {epoch}: {curr_lr} -> {tmp_lr}', flush=True)
+            #         curr_lr = tmp_lr
 
             # Checkpoint model
             helper.add(train_loss, val_loss)

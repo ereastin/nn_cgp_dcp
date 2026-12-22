@@ -177,7 +177,7 @@ class SqueezeNet(nn.Module):
 
         perceptual_loss = F.mse_loss(_pred, _target)  # formerly mse!
 
-        #print(1e-3 * perceptual_loss.item(), mae_loss.item(), quantile_loss.item() * 5, 2 * q2_loss.item(), neg_pen_loss.item())
+        print(f'Perceptual: {1e-3 * perceptual_loss.item()}', f'MAE: {mae_loss.item()}', f'Q1: {quantile_loss.item() * 5}', f'Q2: {2 * q2_loss.item()}', f'ReLU: {neg_pen_loss.item()}')
         ## R1
         return 1e-3 * perceptual_loss + 5 * quantile_loss + 2 * q2_loss + mae_loss + neg_pen_loss
 

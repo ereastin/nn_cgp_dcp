@@ -34,4 +34,4 @@
 module load miniconda
 conda activate cusnn
 
-srun python train.py NNlimnoQW_JJA_F00h --search --n-trials 1 --stale-hours 1 --n-epochs 50
+srun python train.py all_JJA_F00h --search --n-trials 1 --stale-hours 1 --n-epochs 50

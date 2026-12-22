@@ -17,7 +17,7 @@ class TrainHelper:
         self.model_path = f'/home/eastinev/ai/incept/models/{model_name}/'
         self.train_loss = []
         self.val_loss = []
-        self._improve_thresh = 10
+        self._improve_thresh = 0 #10
         self._base_epoch = 0
         self._last_save = 0
         self._save_hyperparams()

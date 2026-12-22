@@ -20,6 +20,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import torch.optim as optim
+import copy
 import numpy as np
 import os
 import sys
@@ -66,6 +67,32 @@ LOSS_FNS = {
 }
 
 
+class ModelEMA:
+    def __init__(self, model, decay=0.999):
+        self.ema = copy.deepcopy(model)
+        self.ema.eval()
+        for p in self.ema.parameters():
+            p.requires_grad_(False)
+        self.decay = decay
+        self.updates = 0
+
+    @torch.no_grad()
+    def update(self, model):
+        if hasattr(model, 'module'):
+            model = model.module
+        self.updates += 1
+        # Ramp the decay up during early training instead of using the full value immediately.
+        decay = min(self.decay, (1 + self.updates) / (10 + self.updates))
+
+        ema_params = dict(self.ema.named_parameters())
+        for name, p in model.named_parameters():
+            ema_params[name].mul_(decay).add_(p.detach(), alpha=1.0 - decay)
+
+        ema_buffers = dict(self.ema.named_buffers())
+        for name, b in model.named_buffers():
+            ema_buffers[name].copy_(b.detach())
+
+
 # =================================================================================
 # Training / validation / setup helpers
 # =================================================================================
@@ -96,7 +123,7 @@ def setup_device():
     return torch.device('cuda')
 
 
-def train(model, device, train_loader, optimizer, loss_fn):
+def train(model, device, train_loader, optimizer, loss_fn, ema=None):
     try:
         losses, Ns = [], []
         model.train()
@@ -110,6 +137,8 @@ def train(model, device, train_loader, optimizer, loss_fn):
             loss.backward()
             tot_norm = nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
+            if ema is not None:
+                ema.update(model)
         return torch.sum(torch.tensor(losses) * torch.tensor(Ns)), torch.sum(torch.tensor(Ns))
     except Exception as e:
         print(f'[ERROR]: Training on {device} @ {time.time()} -- {e}', flush=True)
@@ -257,13 +286,16 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
     # Dry-run for Lazy modules so every parameter is materialised before training
     model(torch.ones(1, C, D, H, W).to(device))
 
+    # Create EMA model after dry-run so Lazy layers are fully materialised
+    ema = ModelEMA(model, decay=0.999)
+
     # Create optimizer
     optimizer = prep_optimizer(model.parameters(), lr, wd, opt_type)
 
     # Create scheduler
     # plateau = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=2, cooldown=0, threshold=1e-3, min_lr=1e-6)
     warmup = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.1, total_iters=WARMUP)
-    cosine = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_epochs - WARMUP, min_eta=1e-6)
+    cosine = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_epochs - WARMUP, eta_min=1e-6)
     scheduler = optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[WARMUP])
 
     # Create TrainHelper to manage training progress (trials write no files to the model dir)
@@ -278,15 +310,17 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
             tx = time.time()
 
             # Train epoch
-            l, n = train(model, device, train_loader, optimizer, loss_fn)
+            l, n = train(model, device, train_loader, optimizer, loss_fn, ema=ema)
 
             # Collect training loss and validate
             train_loss = l / n
             if not torch.isfinite(train_loss).item():
                 raise ValueError(f'Non-finite training loss at epoch {epoch}')
-            val_loss = validate(model, device, val_loader, loss_fn)
+            raw_val = validate(model, device, val_loader, loss_fn)
+            val_loss = validate(ema.ema, device, val_loader, loss_fn)
+            print(f'Raw val: {float(raw_val):.5f} | EMA val: {float(val_loss):.5f}', flush=True)
             if not torch.isfinite(val_loss).item():
-                raise ValueError(f'Non-finite validation loss at epoch {epoch}')
+                raise ValueError(f'Non-finite EMA validation loss at epoch {epoch}')
 
             best_val = min(best_val, float(val_loss))
 
@@ -310,7 +344,7 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
             # Checkpoint model
             helper.add(train_loss, val_loss)
             helper.print(epoch)
-            stop_signal = helper.checkpoint(model, epoch, search)
+            stop_signal = helper.checkpoint(ema.ema, epoch, search)
 
             # Check for stop training signal
             if stop_signal.item() > 0:

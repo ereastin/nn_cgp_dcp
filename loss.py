@@ -129,11 +129,16 @@ class SqueezeNet(nn.Module):
             stats = json.load(f)
             self.p_mn = stats['precipitationmn']
             self.p_std = stats['precipitationstd']
+        self.log1p_mn = 0.1542
+        self.log1p_std = 0.4421
 
         #vgg_mean = (0.485, 0.456, 0.406)
         #vgg_std = (0.229, 0.224, 0.225)
         #self.sub_mean = common.MeanShift(rgb_range, vgg_mean, vgg_std)
-        self.sn.requires_grad = False
+        # self.sn.requires_grad = False
+        for p in self.sn.parameters():
+            p.requires_grad_(False)
+        self.sn.eval()
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Compute SqueezeNet/Perceptual loss between Super-Resolved and High-Resolution
@@ -156,9 +161,7 @@ class SqueezeNet(nn.Module):
             x = self.sn(x)
             return x
 
-        mse_loss = mse(pred, target)
-        unstd_pred = unstd(pred.clone(), self.p_mn, self.p_std)
-        neg_pen_loss = neg_relu(unstd_pred)
+        # mse_loss = mse(pred, target)
         #neg_pen_loss = neg_pen(unstd_pred)
         quantile_loss = quantile(pred, target, alpha=0.75)
         q2_loss = quantile(pred, target, alpha=0.95)
@@ -166,9 +169,13 @@ class SqueezeNet(nn.Module):
         mae_loss = mae(pred, target)
         #linex_loss = linex(pred, target, a=-0.1)
         #pcc = pcc(pred, target)
-
-        _pred = torch.cat([pred] * 3, dim=1)
-        _target = torch.cat([target] * 3, dim=1)
+        
+        unstd_pred = unstd(pred, self.p_mn, self.p_std)
+        unstd_targ = unstd(target, self.p_mn, self.p_std)
+        neg_pen_loss = neg_relu(unstd_pred)
+        # these for squeezenet
+        _pred = torch.cat([(torch.log1p(torch.clamp(unstd_pred, min=0)) - self.log1p_mn) / self.log1p_std] * 3, dim=1)
+        _target = torch.cat([(torch.log1p(unstd_targ) - self.log1p_mn) / self.log1p_std] * 3, dim=1)
         #_pred = self.transforms(_pred)
         #_target = self.transforms(_target)
         _pred = _forward(_pred)  # should this also be with torch.no_grad() when validating.?
@@ -178,9 +185,13 @@ class SqueezeNet(nn.Module):
 
         perceptual_loss = F.mse_loss(_pred, _target)  # formerly mse!
 
-        print(f'Perceptual: {1e-3 * perceptual_loss.item()}', f'MAE: {mae_loss.item()}', f'Q1: {quantile_loss.item() * 5}', f'Q2: {2 * q2_loss.item()}', f'ReLU: {neg_pen_loss.item()}')
+        #print(f'Perceptual: {1e-3 * perceptual_loss.item()}', f'MAE: {mae_loss.item()}')
+                #, f'Q1: {quantile_loss.item() * 5}', f'Q2: {2 * q2_loss.item()}', f'ReLU: {neg_pen_loss.item()}')
         ## R1
-        return 1e-3 * perceptual_loss + 5 * quantile_loss + 2 * q2_loss + mae_loss + neg_pen_loss
+        return 5e-4 * perceptual_loss, mae_loss
+        # + 5 * quantile_loss \
+        # + 2 * q2_loss \
+        # + neg_pen_loss
 
 ## ================================================================================
 if __name__ == '__main__':

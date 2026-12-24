@@ -11,12 +11,12 @@ import json
 from itertools import product
 import file_utils as futils
 from pathlib import Path
-
+scratch = Path('/scratch', 'eastinev') if os.environ.get('USER') == 'eastinev' else Path.home()/'scratch'
 ## ================================================================================
 STATS = False
 DRY = False  # TODO: allow assignment from outside
-MET_ZARR = '/home/ereastin/scratch/cus.zarr'
-PRECIP_ZARR = '/home/ereastin/scratch/mswepv3.zarr'
+MET_ZARR = str(scratch/'cus.zarr')
+PRECIP_ZARR = str(scratch/'mswepv3.zarr')
 
 ## ================================================================================
 def main():
@@ -79,9 +79,7 @@ class OTPrecipDataset(Dataset):
         mnths = list(range(mn_offset, mn_offset + n_months))
         wks = list(range(4))
 
-        #model_pth = Path('/home', 'eastinev', 'ai', 'incept', 'models', self.model_name)
-        cur_dir = Path.cwd() # this should be notebooks dir afaik
-        model_pth = cur_dir.parent/'models'/self.model_name
+        model_pth = Path.cwd().parent/'models'/self.model_name
         data_splits_path = model_pth/'data_splits.json'
         if not os.path.exists(data_splits_path):
             print(f'writing data splits {data_splits_path}')

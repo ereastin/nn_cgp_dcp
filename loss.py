@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
 import json
+from pathlib import Path
 
 ## ================================================================================
 def main():
@@ -124,7 +125,7 @@ class SqueezeNet(nn.Module):
         elif conv_index == 'full':
             self.sn = nn.Sequential(*modules)
 
-        with open(f'/home/eastinev/ai/incept/models/{model_name}/norm_vars.json', 'r') as f:
+        with open(Path.cwd().parent/'models'/model_name/'norm_vars.json', 'r') as f:
             stats = json.load(f)
             self.p_mn = stats['precipitationmn']
             self.p_std = stats['precipitationstd']

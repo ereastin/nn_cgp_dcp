@@ -16,6 +16,7 @@ import json
 import dask
 from dask import array
 from dask.distributed import Client, LocalCluster
+import xarray as xr
 import pandas as pd
 
 # custom imports
@@ -51,6 +52,7 @@ RET_AS_TNSR = False
 CESM = False
 CESM_EXP = ''
 SAVE = True
+TEST_BATCH_SIZE = 32  # timesteps per batch
 
 # these dont seem to matter for testing..?
 C, D, H, W = 6, 28, 81, 145
@@ -411,9 +413,23 @@ def prep_loader(model_name, exp, mode='test', drop_vars=[]):
     )
 
     def collate(batch):
-        return batch
+        time_id = np.concatenate([b[2] for b in batch])
+        if RET_AS_TNSR:
+            source = torch.stack([b[0] for b in batch])
+            target = torch.stack([b[1] for b in batch])
+        else:
+            source = xr.concat([b[0] for b in batch], dim='time')
+            target = xr.concat([b[1] for b in batch], dim='time')
+        return source, target, time_id
 
-    test_loader = DataLoader(test_ds, batch_size=None, shuffle=False, num_workers=n_workers, collate_fn=collate, pin_memory=False)
+    test_loader = DataLoader(
+        test_ds,
+        batch_size=TEST_BATCH_SIZE,
+        shuffle=False,
+        num_workers=n_workers,
+        collate_fn=collate,
+        pin_memory=False,
+    )
 
     return test_loader
 

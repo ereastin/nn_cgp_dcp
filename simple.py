@@ -471,6 +471,19 @@ class Simple(nn.Module):
                 nn.LazyConv2d(1, kernel_size=1, stride=1, padding=0, bias=bias),
             )
 
+    def init_conv_weights(self):
+        """Re-initialise materialised conv layers with Kaiming-normal (ReLU gain).
+
+        Call after the LazyConv dry-run. PyTorch's default conv init
+        (Kaiming uniform with a=sqrt(5)) attenuates variance through GELU stacks
+        and leaves the initial output nearly spatially constant.
+        """
+        for m in self.modules():
+            if isinstance(m, (nn.Conv2d, nn.Conv3d, nn.ConvTranspose2d, nn.ConvTranspose3d)):
+                nn.init.kaiming_normal_(m.weight, mode='fan_in', nonlinearity='relu')
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+
     def forward(self, x):
         # UNet downswing
         s1 = self.ln_s1(self.s1(x))

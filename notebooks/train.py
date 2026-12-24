@@ -46,7 +46,6 @@ from Dummy import Dummy
 # datasets
 from OTPrecipDataset import OTPrecipDataset
 # other
-from decorators import timeit
 from loss import SqueezeNet, huber, mse, wt_mse, mae
 
 
@@ -55,6 +54,7 @@ from loss import SqueezeNet, huber, mse, wt_mse, mae
 # =================================================================================
 DEFAULT_MODEL = 'NNall_JJA_F00h'
 MCS = True
+BATCH_SIZE = 16  # timesteps per batch; tune for GPU memory
 D, H, W = 28, 81, 145
 WARMUP = 8
 
@@ -182,26 +182,37 @@ def prep_loaders(exp, model_name, drop_vars=[]):
     prefetch = 1
     shuffle = True
     # Create datasets
-    train_ds = OTPrecipDataset('train', exp, model_name, shuffle=shuffle, sel_mcs=MCS, drop_vars=drop_vars)
+    train_ds = OTPrecipDataset('train', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
     val_ds = OTPrecipDataset('val', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
 
-    # define collate function (necessary for using datetime objs as identifiers)
+    # Stack per-timestep items into fixed-size batches
     def collate(batch):
-        return batch
+        source = torch.stack([b[0] for b in batch])
+        target = torch.stack([b[1] for b in batch])
+        time_id = np.concatenate([b[2] for b in batch])
+        return source, target, time_id
 
     # Create training loader
     train_loader = DataLoader(
         train_ds,
-        batch_size=None,
+        batch_size=BATCH_SIZE,
         shuffle=shuffle,
         num_workers=n_workers,
         collate_fn=collate,
         prefetch_factor=prefetch,
+        drop_last=True,
         persistent_workers=True
     )
 
     # Create validation loader
-    val_loader = DataLoader(val_ds, batch_size=None, num_workers=n_workers, collate_fn=collate, prefetch_factor=prefetch)
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=BATCH_SIZE,
+        shuffle=False,
+        num_workers=n_workers,
+        collate_fn=collate,
+        prefetch_factor=prefetch,
+    )
 
     return train_loader, val_loader
 
@@ -285,6 +296,7 @@ def run_training(hps, train_loader, val_loader, device, model_name, C, n_epochs,
 
     # Dry-run for Lazy modules so every parameter is materialised before training
     model(torch.ones(1, C, D, H, W).to(device))
+    model.init_conv_weights()
 
     # Create EMA model after dry-run so Lazy layers are fully materialised
     ema = ModelEMA(model, decay=0.999)

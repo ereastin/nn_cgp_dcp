@@ -28,6 +28,7 @@ from loss import SqueezeNet
 C, D, H, W = 4, 28, 81, 145
 FROM_LOAD = False
 MCS = True
+BATCH_SIZE = 16  # timesteps per batch; tune for GPU memory
 
 # =================================================================================
 def main():
@@ -102,6 +103,7 @@ def main():
 
     # dry-run for Lazy modules -- must be called before DDP init
     model(torch.ones(1, C, D, H, W).to(local_rank))
+    model.init_conv_weights()
 
     # Convert model to DDP-accessible type for distributed training
     if ddp: model = DDP(model, device_ids=[local_rank])
@@ -257,39 +259,51 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
     prefetch = 1
     shuffle = True
     # Create datasets
-    train_ds = OTPrecipDataset('train', exp, model_name, shuffle=shuffle, sel_mcs=MCS, drop_vars=drop_vars)
+    train_ds = OTPrecipDataset('train', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
     val_ds = OTPrecipDataset('val', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
 
     # Create sampler
     sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank) if ddp else None
 
-    # define collate function (necessary for using datetime objs as identifiers)
+    # Stack per-timestep items into fixed-size batches
     def collate(batch):
-        return batch
+        source = torch.stack([b[0] for b in batch])
+        target = torch.stack([b[1] for b in batch])
+        time_id = np.concatenate([b[2] for b in batch])
+        return source, target, time_id
 
     # Create training loader
     if sampler:
         train_loader = DataLoader(
             train_ds,
-            batch_size=None,
+            batch_size=BATCH_SIZE,
             sampler=sampler,
             num_workers=n_workers,
             collate_fn=collate,
-            prefetch_factor=prefetch
+            prefetch_factor=prefetch,
+            drop_last=True,
         )
     else:
         train_loader = DataLoader(
             train_ds,
-            batch_size=None,
+            batch_size=BATCH_SIZE,
             shuffle=shuffle,
             num_workers=n_workers,
             collate_fn=collate,
             prefetch_factor=prefetch,
+            drop_last=True,
             persistent_workers=True
         )
 
     # Create validation loader
-    val_loader = DataLoader(val_ds, batch_size=None, num_workers=n_workers, collate_fn=collate, prefetch_factor=prefetch)
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=BATCH_SIZE,
+        shuffle=False,
+        num_workers=n_workers,
+        collate_fn=collate,
+        prefetch_factor=prefetch,
+    )
 
     return train_loader, val_loader, sampler
 

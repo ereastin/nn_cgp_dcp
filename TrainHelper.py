@@ -5,6 +5,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import os
 import json
+from pathlib import Path
 
 def main():
     th = TrainHelper('a')
@@ -14,7 +15,7 @@ class TrainHelper:
     def __init__(self, model_name, hyperparams={}, save_every=5):
         self.hyperparams = hyperparams
         self.save_every = save_every
-        self.model_path = f'/home/eastinev/ai/incept/models/{model_name}/'
+        self.model_path = Path.cwd().parent/'models'/model_name
         self.train_loss = []
         self.val_loss = []
         self._improve_thresh = 0 #10
@@ -30,8 +31,8 @@ class TrainHelper:
 
     def _best_loss(self):
         print(f'Hyperparameters: \n{self.hyperparams}')
-        print(f'Min train loss: {np.amin(self.train_loss)} @ epoch {np.argmin(self.train_loss) + 1}')
-        print(f'Min val loss: {np.amin(self.val_loss)} @ epoch {np.argmin(self.val_loss) + 1}')
+        print(f'Min train loss: {np.amin(self.train_loss):.5f} @ epoch {np.argmin(self.train_loss) + 1}')
+        print(f'Min val loss: {np.amin(self.val_loss):.5f} @ epoch {np.argmin(self.val_loss) + 1}')
         print('*' * 60)
 
     def _plot_loss(self):
@@ -93,7 +94,7 @@ class TrainHelper:
     def print(self, epoch):
         t_loss = self.train_loss[-1]
         v_loss = self.val_loss[-1]
-        print(f'Epoch {epoch} | Train loss: {t_loss}, Val loss: {v_loss}')
+        print(f'Epoch {epoch} | Train loss: {t_loss:.5f}, Val loss: {v_loss:.5f}')
 
 if __name__ == '__main__':
     main()

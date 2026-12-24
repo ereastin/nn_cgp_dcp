@@ -5,16 +5,15 @@ import pandas as pd
 from functools import partial
 from itertools import product
 import xarray as xr
-import xarray_regrid
 import dask
 from dask.distributed import Client, LocalCluster
-from cdo import *
+# from cdo import *
 import time
 import subprocess
 import json
 sys.path.append('/home/eastinev/ai')
 from pathlib import Path
-import paths as pth
+# import paths as pth
 import analysis_utils as utils
 
 ## ================================================================================

@@ -123,6 +123,13 @@ def setup_device():
     return torch.device('cuda')
 
 
+def _loss_value(loss_fn, out, target):
+    loss = loss_fn(out, target)
+    if isinstance(loss, (tuple, list)):
+        loss = sum(loss)
+    return loss
+
+
 def train(model, device, train_loader, optimizer, loss_fn, ema=None):
     try:
         losses, Ns = [], []
@@ -131,7 +138,7 @@ def train(model, device, train_loader, optimizer, loss_fn, ema=None):
             source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             out = model(source)
-            loss = loss_fn(out, target)
+            loss = _loss_value(loss_fn, out, target)
             losses.append(loss.item())
             Ns.append(source.shape[0])
             loss.backward()
@@ -153,7 +160,7 @@ def validate(model, device, val_loader, loss_fn):
             for i, (source, target, tt) in enumerate(val_loader):
                 source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
                 out = model(source)
-                loss = loss_fn(out, target)
+                loss = _loss_value(loss_fn, out, target)
                 losses.append(loss.item())
                 Ns.append(source.shape[0])
 

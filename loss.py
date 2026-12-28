@@ -129,8 +129,9 @@ class SqueezeNet(nn.Module):
             stats = json.load(f)
             self.p_mn = stats['precipitationmn']
             self.p_std = stats['precipitationstd']
-        self.log1p_mn = 0.1542
-        self.log1p_std = 0.4421
+            self.log1p_mn = stats['precipitation_log1p_mn']
+            self.log1p_std = stats['precipitation_log1p_std']
+        self.u_zero = -self.log1p_mn / self.log1p_std
 
         #vgg_mean = (0.485, 0.456, 0.406)
         #vgg_std = (0.229, 0.224, 0.225)
@@ -161,21 +162,24 @@ class SqueezeNet(nn.Module):
             x = self.sn(x)
             return x
 
-        mse_loss = mse(pred, target)
-        huber_loss = F.huber_loss(pred, target, delta=5.)
+        mse_loss = mse(pred, target)  # standardized log1p space
+        huber_loss = F.huber_loss(pred, target, delta=2.)
         #quantile_loss = quantile(pred, target, alpha=0.75)
         #q2_loss = quantile(pred, target, alpha=0.95)
         #fft = fft(pred, target)
         #mae_loss = mae(pred, target)
         #linex_loss = linex(pred, target, a=-0.1)
         #pcc = pcc(pred, target)
-        
-        unstd_pred = unstd(pred, self.p_mn, self.p_std)
-        unstd_targ = unstd(target, self.p_mn, self.p_std)
-        neg_pen_loss = neg_relu(unstd_pred)
-        # these for squeezenet
-        _pred = torch.cat([(torch.log1p(torch.clamp(unstd_pred, min=0)) - self.log1p_mn) / self.log1p_std] * 3, dim=1)
-        _target = torch.cat([(torch.log1p(unstd_targ) - self.log1p_mn) / self.log1p_std] * 3, dim=1)
+
+        # pred/target are standardized log1p(precip). Penalize predictions
+        # below log1p(0) (i.e. physically negative) in physical units.
+        log_pred = pred * self.log1p_std + self.log1p_mn
+        neg_pen_loss = F.relu(-torch.expm1(torch.clamp(log_pred, max=0.0))).mean()
+
+        # SqueezeNet perceptual input is already normalized log1p(precip).
+        # Clamp below log1p(0) to match the old physical clamp at 0 mm.
+        _pred = torch.cat([torch.clamp(pred, min=self.u_zero)] * 3, dim=1)
+        _target = torch.cat([target] * 3, dim=1)
         #_pred = self.transforms(_pred)
         #_target = self.transforms(_target)
         _pred = _forward(_pred)  # should this also be with torch.no_grad() when validating.?

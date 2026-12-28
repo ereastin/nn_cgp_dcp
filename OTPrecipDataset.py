@@ -150,6 +150,8 @@ class OTPrecipDataset(Dataset):
         self._stats['Nv'] = []
         self._stats['precipitationmn'] = []
         self._stats['precipitationvar'] = []
+        self._stats['precipitation_log1p_mn'] = []
+        self._stats['precipitation_log1p_var'] = []
         self._stats['Np'] = []
 
         self.stats_pth = model_pth / 'norm_vars.json'
@@ -157,6 +159,10 @@ class OTPrecipDataset(Dataset):
             print(f'Loading training set statistics from {self.stats_pth}')
             with open(self.stats_pth, 'r') as f:
                 self.stats = json.load(f)
+            if self._STANDARDIZE:
+                for key in ('precipitation_log1p_mn', 'precipitation_log1p_std'):
+                    if key not in self.stats:
+                        raise KeyError(f'{key} missing from {self.stats_pth}; add log1p target stats')
         else:
             print(f'No stats available for this experiment: {STATS=}')
             inp = input('continue?')
@@ -207,8 +213,8 @@ class OTPrecipDataset(Dataset):
         if self._norm_arrays is None:
             src_mn = np.array([self.stats[v + 'mn'] for v in self._source_vars], dtype=np.float32)
             src_std = np.array([self.stats[v + 'std'] for v in self._source_vars], dtype=np.float32)
-            tgt_mn = np.array([self.stats[v + 'mn'] for v in self._target_vars], dtype=np.float32)
-            tgt_std = np.array([self.stats[v + 'std'] for v in self._target_vars], dtype=np.float32)
+            tgt_mn = np.array([self.stats[v + '_log1p_mn'] for v in self._target_vars], dtype=np.float32)
+            tgt_std = np.array([self.stats[v + '_log1p_std'] for v in self._target_vars], dtype=np.float32)
             self._norm_arrays = (
                 src_mn.reshape(1, -1, 1, 1, 1),
                 src_std.reshape(1, -1, 1, 1, 1),
@@ -278,7 +284,9 @@ class OTPrecipDataset(Dataset):
                 for v in source_batch.data_vars:
                     source_batch[v] = (source_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
                 for v in target_batch.data_vars:
-                    target_batch[v] = (target_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+                    target_batch[v] = (
+                        np.log1p(target_batch[v].clip(min=0)) - self.stats[v + '_log1p_mn']
+                    ) / self.stats[v + '_log1p_std']
 
             return [BatchedSample((source_batch, target_batch, times))]
 
@@ -303,7 +311,7 @@ class OTPrecipDataset(Dataset):
             for i, v in enumerate(self._target_vars):
                 arr = self._target_ds[v].isel(time=t_idxs).to_numpy()
                 if self._STANDARDIZE:
-                    arr = np.asarray(arr, dtype=np.float32)
+                    arr = np.log1p(np.clip(np.asarray(arr, dtype=np.float32), 0, None))
                     arr -= tgt_mn[0, i]
                     arr /= tgt_std[0, i]
                 target_arr[:, i] = arr
@@ -354,6 +362,17 @@ class OTPrecipDataset(Dataset):
             qc = np.sum((Np - 1) * vr + Np * mn ** 2)
             stats_dump['precipitationstd'] = np.sqrt((qc - np.sum(Np) * comb_mn ** 2) / (np.sum(Np) - 1))
 
+            mn_l, vr_l = (
+                np.asarray(self._stats['precipitation_log1p_mn']),
+                np.asarray(self._stats['precipitation_log1p_var']),
+            )
+            comb_mn_l = np.sum(Np * mn_l) / np.sum(Np)
+            stats_dump['precipitation_log1p_mn'] = comb_mn_l
+            qc_l = np.sum((Np - 1) * vr_l + Np * mn_l ** 2)
+            stats_dump['precipitation_log1p_std'] = np.sqrt(
+                (qc_l - np.sum(Np) * comb_mn_l ** 2) / (np.sum(Np) - 1)
+            )
+
             # copy these over for using CESM data
             stats_dump['Z3mn'] = stats_dump['Hmn']
             stats_dump['Z3std'] = stats_dump['Hstd']
@@ -392,14 +411,19 @@ class OTPrecipDataset(Dataset):
         if STATS:
             v = 'precipitation'
             dav = ds[v]
+            log_dav = np.log1p(dav.clip(min=0))
             self._stats[v + 'mn'].append(dav.mean().data)
             self._stats[v + 'var'].append(dav.var().data)
+            self._stats[v + '_log1p_mn'].append(log_dav.mean().data)
+            self._stats[v + '_log1p_var'].append(log_dav.var().data)
             self._stats['Np'].append(dav.count().data)
             return
         
         if self._STANDARDIZE:
             for v in ds.data_vars:
-                ds[v] = (ds[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+                ds[v] = (
+                    np.log1p(ds[v].clip(min=0)) - self.stats[v + '_log1p_mn']
+                ) / self.stats[v + '_log1p_std']
  
         return ds
 

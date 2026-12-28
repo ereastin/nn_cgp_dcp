@@ -413,15 +413,15 @@ class Simple(nn.Module):
         self.depth = depth
 
         # down layers
-        self.s1 = S1(base, b=bias)  # conv
-        self.s2 = S2(base, b=bias)  # 
-        self.s3 = S3(base, b=bias)  # 
-        self.s4 = S4(base, b=bias)  # 
-        self.a_n = nn.ModuleList([A(base, b=bias, lin_act=lin_act) for _ in range(Na)])
-        self.ra = redA(base, b=bias)  # 
-        self.b_n = nn.ModuleList([B(base, b=bias, lin_act=lin_act) for _ in range(Nb)])
-        self.rb = redB(base, b=bias)  # 
-        self.c_n = nn.ModuleList([C(base, b=bias, lin_act=lin_act) for _ in range(Nc)])
+        self.s1 = S1(base, b=bias, drop_p=drop_p)  # conv
+        self.s2 = S2(base, b=bias, drop_p=drop_p)  # 
+        self.s3 = S3(base, b=bias, drop_p=drop_p)  # 
+        self.s4 = S4(base, b=bias, drop_p=drop_p)  # 
+        self.a_n = nn.ModuleList([A(base, b=bias, lin_act=lin_act, drop_p=drop_p) for _ in range(Na)])
+        self.ra = redA(base, b=bias, drop_p=drop_p)  # 
+        self.b_n = nn.ModuleList([B(base, b=bias, lin_act=lin_act, drop_p=drop_p) for _ in range(Nb)])
+        self.rb = redB(base, b=bias, drop_p=drop_p)  # 
+        self.c_n = nn.ModuleList([C(base, b=bias, lin_act=lin_act, drop_p=drop_p) for _ in range(Nc)])
 
         # up layers
         self.irb = invRedB(base, b=bias)  #

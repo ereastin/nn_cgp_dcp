@@ -162,6 +162,7 @@ class SqueezeNet(nn.Module):
             return x
 
         mse_loss = mse(pred, target)
+        huber_loss = F.huber_loss(pred, target, delta=5.)
         #quantile_loss = quantile(pred, target, alpha=0.75)
         #q2_loss = quantile(pred, target, alpha=0.95)
         #fft = fft(pred, target)
@@ -187,7 +188,7 @@ class SqueezeNet(nn.Module):
         #print(f'Perceptual: {1e-3 * perceptual_loss.item()}', f'MAE: {mae_loss.item()}')
                 #, f'Q1: {quantile_loss.item() * 5}', f'Q2: {2 * q2_loss.item()}', f'ReLU: {neg_pen_loss.item()}')
         ## R1
-        return 5e-4 * perceptual_loss, mse_loss, neg_pen_loss
+        return 5e-4 * perceptual_loss, huber_loss, neg_pen_loss
         # + 5 * quantile_loss \
         # + 2 * q2_loss \
         # + neg_pen_loss

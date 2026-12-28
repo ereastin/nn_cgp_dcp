@@ -19,12 +19,25 @@ MET_ZARR = str(scratch/'cus.zarr')
 PRECIP_ZARR = str(scratch/'mswepv3.zarr')
 
 ## ================================================================================
+class BatchedSample(tuple):
+    """Marks a sample that is already batched.
+
+    ``__getitems__`` reads and standardizes a whole batch at once, so there is no
+    point splitting it back into per-timestep samples only for ``collate_samples``
+    to stack/concat them again.  It returns ``[BatchedSample(...)]`` and the
+    collate function unwraps it as-is (one copy instead of three).
+    """
+
+
 def collate_samples(batch):
     """Collate per-timestep dataset samples into one batch.
 
     Handles both tensor samples (ret_as_tnsr=True) and xarray Dataset samples
-    (ret_as_tnsr=False).
+    (ret_as_tnsr=False).  Batches already assembled by
+    ``OTPrecipDataset.__getitems__`` pass through untouched.
     """
+    if len(batch) == 1 and isinstance(batch[0], BatchedSample):
+        return tuple(batch[0])
     source0 = batch[0][0]
     if isinstance(source0, xr.Dataset):
         source = xr.concat([b[0] for b in batch], dim='time')
@@ -126,10 +139,13 @@ class OTPrecipDataset(Dataset):
 
         self._source_ds = None
         self._target_ds = None
+        self._target_vars = ['precipitation']
+        self._norm_arrays = None
         self._build_split_indices()
 
         ## For variable statistics/data norm
         self.merra_vars = ['U', 'V', 'OMEGA', 'H', 'T', 'QV']
+        self._source_vars = [v for v in self.merra_vars if v not in self._drop_vars]
         self._stats = {k + 'mn': [] for k in self.merra_vars} | {k + 'var': [] for k in self.merra_vars}
         self._stats['Nv'] = []
         self._stats['precipitationmn'] = []
@@ -186,13 +202,32 @@ class OTPrecipDataset(Dataset):
         print(f'Dataset split {self.mode}: {len(self.indices)} timesteps')
 
     # -----------------------------------------------------------------------------
+    def _get_norm_arrays(self):
+        """float32 per-variable standardization constants (reshape for broadcasting)."""
+        if self._norm_arrays is None:
+            src_mn = np.array([self.stats[v + 'mn'] for v in self._source_vars], dtype=np.float32)
+            src_std = np.array([self.stats[v + 'std'] for v in self._source_vars], dtype=np.float32)
+            tgt_mn = np.array([self.stats[v + 'mn'] for v in self._target_vars], dtype=np.float32)
+            tgt_std = np.array([self.stats[v + 'std'] for v in self._target_vars], dtype=np.float32)
+            self._norm_arrays = (
+                src_mn.reshape(1, -1, 1, 1, 1),
+                src_std.reshape(1, -1, 1, 1, 1),
+                tgt_mn.reshape(1, -1, 1, 1),
+                tgt_std.reshape(1, -1, 1, 1),
+            )
+        return self._norm_arrays
+
+    # -----------------------------------------------------------------------------
     def _ensure_open(self):
+        # chunks=None reads straight from zarr in the calling worker: no dask graph
+        # per batch and no dask thread pool to oversubscribe / deadlock on fork.
         if self._source_ds is None:
             self._source_ds = xr.open_zarr(
-                self.met_path, chunks={}, drop_variables=self._drop_vars
+                self.met_path, chunks=None, drop_variables=self._drop_vars
             )
         if self._target_ds is None:
-            self._target_ds = xr.open_zarr(self.precip_path, chunks={})
+            self._target_ds = xr.open_zarr(self.precip_path, chunks=None)
+            self._target_vars = list(self._target_ds.data_vars)
 
     # -----------------------------------------------------------------------------
     def __len__(self):
@@ -229,49 +264,58 @@ class OTPrecipDataset(Dataset):
             return [self.__getitem__(i) for i in indices]
 
         self._ensure_open()
-        t_idxs = [int(self.indices[i]) for i in indices]
+        t_idxs = np.asarray([int(self.indices[i]) for i in indices])
+        times = self._times[t_idxs]
+
+        if not self._RET_AS_TNSR:
+            try:
+                source_batch = self._source_ds.isel(time=t_idxs).load()
+                target_batch = self._target_ds.isel(time=t_idxs).load()
+            except FileNotFoundError:
+                return [self.__getitem__(i) for i in indices]
+
+            if self._STANDARDIZE:
+                for v in source_batch.data_vars:
+                    source_batch[v] = (source_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+                for v in target_batch.data_vars:
+                    target_batch[v] = (target_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+
+            return [BatchedSample((source_batch, target_batch, times))]
+
+        # Read each variable's batch once into a preallocated (B, C, ...) float32
+        # array.  Standardization is in-place with vectorized constants, then the
+        # numpy buffer is wrapped as a tensor without a copy.
         try:
-            source_batch = self._source_ds.isel(time=t_idxs).load()
-            target_batch = self._target_ds.isel(time=t_idxs).load()
+            B = len(t_idxs)
+            src_shape = self._source_ds[self._source_vars[0]].shape
+            source_arr = np.empty((B, len(self._source_vars), *src_shape[1:]), dtype=np.float32)
+            src_mn, src_std, tgt_mn, tgt_std = self._get_norm_arrays() if self._STANDARDIZE else (None,) * 4
+            for i, v in enumerate(self._source_vars):
+                arr = self._source_ds[v].isel(time=t_idxs).to_numpy()
+                if self._STANDARDIZE:
+                    arr = np.asarray(arr, dtype=np.float32)
+                    arr -= src_mn[0, i]
+                    arr /= src_std[0, i]
+                source_arr[:, i] = arr
+
+            tgt_shape = self._target_ds[self._target_vars[0]].shape
+            target_arr = np.empty((B, len(self._target_vars), *tgt_shape[1:]), dtype=np.float32)
+            for i, v in enumerate(self._target_vars):
+                arr = self._target_ds[v].isel(time=t_idxs).to_numpy()
+                if self._STANDARDIZE:
+                    arr = np.asarray(arr, dtype=np.float32)
+                    arr -= tgt_mn[0, i]
+                    arr /= tgt_std[0, i]
+                target_arr[:, i] = arr
         except FileNotFoundError:
             return [self.__getitem__(i) for i in indices]
 
-        if self._STANDARDIZE:
-            for v in source_batch.data_vars:
-                if v in self._drop_vars:
-                    continue
-                source_batch[v] = (source_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
-            for v in target_batch.data_vars:
-                target_batch[v] = (target_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
-
-        times = self._times[np.asarray(t_idxs)]
-        if self._RET_AS_TNSR:
-            source_vars = [v for v in self.merra_vars if v not in self._drop_vars]
-            source_arr = source_batch[source_vars].to_dataarray().to_numpy()
-            target_arr = target_batch.to_dataarray().to_numpy()
-            return [
-                (
-                    torch.tensor(source_arr[:, j]),
-                    torch.tensor(target_arr[:, j]),
-                    np.asarray([times[j]]),
-                )
-                for j in range(len(t_idxs))
-            ]
-
-        return [
-            (
-                source_batch.isel(time=[j]),
-                target_batch.isel(time=[j]),
-                np.asarray([times[j]]),
-            )
-            for j in range(len(t_idxs))
-        ]
+        return [BatchedSample((torch.from_numpy(source_arr), torch.from_numpy(target_arr), times))]
 
     # -----------------------------------------------------------------------------
     def _ret_tensor(self, source_ds, target_ds):
-        source_vars = [v for v in self.merra_vars if v not in self._drop_vars]
         source = torch.tensor(
-            source_ds[source_vars].to_dataarray().squeeze('time', drop=True).to_numpy()
+            source_ds[self._source_vars].to_dataarray().squeeze('time', drop=True).to_numpy()
         )
         source_ds.close()
 

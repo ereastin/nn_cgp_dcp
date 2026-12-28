@@ -128,8 +128,8 @@ def train(model, device, train_loader, optimizer, loss_fn, ema=None):
         losses, Ns = [], []
         model.train()
         for i, (source, target, tt) in enumerate(train_loader):
-            source, target = source.to(device).float(), target.to(device).float()
-            optimizer.zero_grad()
+            source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
+            optimizer.zero_grad(set_to_none=True)
             out = model(source)
             loss = loss_fn(out, target)
             losses.append(loss.item())
@@ -151,7 +151,7 @@ def validate(model, device, val_loader, loss_fn):
         model.eval()  # think this is OK here but make sure.?
         with torch.no_grad():
             for i, (source, target, tt) in enumerate(val_loader):
-                source, target = source.to(device).float(), target.to(device).float()
+                source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
                 out = model(source)
                 loss = loss_fn(out, target)
                 losses.append(loss.item())
@@ -187,25 +187,32 @@ def prep_loaders(exp, model_name, drop_vars=[]):
 
     # Batch timesteps into fixed-size tensors (or concatenated xarray Datasets)
     # Create training loader
+    # Workers batch-fetch timesteps directly from zarr (see __getitems__);
+    # pin_memory enables async host->GPU copies for the non_blocking .to() in train/validate.
     train_loader = DataLoader(
         train_ds,
         batch_size=BATCH_SIZE,
         shuffle=shuffle,
         num_workers=n_workers,
         collate_fn=collate_samples,
-        prefetch_factor=prefetch,
+        prefetch_factor=prefetch if n_workers else None,
         drop_last=True,
-        persistent_workers=True
+        persistent_workers=bool(n_workers),
+        pin_memory=True,
     )
 
     # Create validation loader
+    # persistent_workers matters here: validation runs twice per epoch (model + EMA)
+    # and respawning workers each time re-forks and re-opens the zarr stores.
     val_loader = DataLoader(
         val_ds,
         batch_size=BATCH_SIZE,
         shuffle=False,
         num_workers=n_workers,
         collate_fn=collate_samples,
-        prefetch_factor=prefetch,
+        prefetch_factor=prefetch if n_workers else None,
+        persistent_workers=bool(n_workers),
+        pin_memory=True,
     )
 
     return train_loader, val_loader

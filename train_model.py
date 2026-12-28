@@ -206,8 +206,8 @@ def train(model, device, train_loader, optimizer, loss_fn):
         losses, Ns = [], []
         model.train()
         for i, (source, target, tt) in enumerate(train_loader):
-            source, target = source.to(device).float(), target.to(device).float()
-            optimizer.zero_grad()
+            source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
+            optimizer.zero_grad(set_to_none=True)
             out = model(source)
             loss = loss_fn(out, target)
             losses.append(loss.item())
@@ -228,7 +228,7 @@ def validate(model, device, val_loader, loss_fn, ddp=False):
         val_model = model if not ddp else model.module
         with torch.no_grad():
             for i, (source, target, tt) in enumerate(val_loader):
-                source, target = source.to(device).float(), target.to(device).float()
+                source, target = source.float().to(device, non_blocking=True), target.float().to(device, non_blocking=True)
                 out = val_model(source)
                 loss = loss_fn(out, target)
                 losses.append(loss.item())
@@ -274,8 +274,10 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
             sampler=sampler,
             num_workers=n_workers,
             collate_fn=collate_samples,
-            prefetch_factor=prefetch,
+            prefetch_factor=prefetch if n_workers else None,
             drop_last=True,
+            persistent_workers=bool(n_workers),
+            pin_memory=True,
         )
     else:
         train_loader = DataLoader(
@@ -284,9 +286,10 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
             shuffle=shuffle,
             num_workers=n_workers,
             collate_fn=collate_samples,
-            prefetch_factor=prefetch,
+            prefetch_factor=prefetch if n_workers else None,
             drop_last=True,
-            persistent_workers=True
+            persistent_workers=bool(n_workers),
+            pin_memory=True,
         )
 
     # Create validation loader
@@ -296,7 +299,9 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
         shuffle=False,
         num_workers=n_workers,
         collate_fn=collate_samples,
-        prefetch_factor=prefetch,
+        prefetch_factor=prefetch if n_workers else None,
+        persistent_workers=bool(n_workers),
+        pin_memory=True,
     )
 
     return train_loader, val_loader, sampler

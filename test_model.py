@@ -419,6 +419,7 @@ def prep_loader(model_name, exp, mode='test', drop_vars=[]):
         num_workers=n_workers,
         collate_fn=collate_samples,
         pin_memory=False,
+        persistent_workers=bool(n_workers),
     )
 
     return test_loader

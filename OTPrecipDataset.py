@@ -19,6 +19,23 @@ MET_ZARR = str(scratch/'cus.zarr')
 PRECIP_ZARR = str(scratch/'mswepv3.zarr')
 
 ## ================================================================================
+def collate_samples(batch):
+    """Collate per-timestep dataset samples into one batch.
+
+    Handles both tensor samples (ret_as_tnsr=True) and xarray Dataset samples
+    (ret_as_tnsr=False).
+    """
+    source0 = batch[0][0]
+    if isinstance(source0, xr.Dataset):
+        source = xr.concat([b[0] for b in batch], dim='time')
+        target = xr.concat([b[1] for b in batch], dim='time')
+    else:
+        source = torch.stack([b[0] for b in batch])
+        target = torch.stack([b[1] for b in batch])
+    time_id = np.concatenate([b[2] for b in batch])
+    return source, target, time_id
+
+## ================================================================================
 def main():
     n_cpus = int(os.environ['SLURM_JOB_CPUS_PER_NODE'])
     cluster = LocalCluster(n_workers=n_cpus, memory_limit=None)  # have to specify this think it defaults to 4 or smthn
@@ -201,6 +218,54 @@ class OTPrecipDataset(Dataset):
 
         sample = (source, target, np.asarray([t]))
         return sample
+
+    # -----------------------------------------------------------------------------
+    def __getitems__(self, indices):
+        """Batch-fetch samples so multiple timesteps are read from zarr at once."""
+        indices = [int(i) for i in indices]
+        if len(indices) == 0:
+            return []
+        if STATS:
+            return [self.__getitem__(i) for i in indices]
+
+        self._ensure_open()
+        t_idxs = [int(self.indices[i]) for i in indices]
+        try:
+            source_batch = self._source_ds.isel(time=t_idxs).load()
+            target_batch = self._target_ds.isel(time=t_idxs).load()
+        except FileNotFoundError:
+            return [self.__getitem__(i) for i in indices]
+
+        if self._STANDARDIZE:
+            for v in source_batch.data_vars:
+                if v in self._drop_vars:
+                    continue
+                source_batch[v] = (source_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+            for v in target_batch.data_vars:
+                target_batch[v] = (target_batch[v] - self.stats[v + 'mn']) / self.stats[v + 'std']
+
+        times = self._times[np.asarray(t_idxs)]
+        if self._RET_AS_TNSR:
+            source_vars = [v for v in self.merra_vars if v not in self._drop_vars]
+            source_arr = source_batch[source_vars].to_dataarray().to_numpy()
+            target_arr = target_batch.to_dataarray().to_numpy()
+            return [
+                (
+                    torch.tensor(source_arr[:, j]),
+                    torch.tensor(target_arr[:, j]),
+                    np.asarray([times[j]]),
+                )
+                for j in range(len(t_idxs))
+            ]
+
+        return [
+            (
+                source_batch.isel(time=[j]),
+                target_batch.isel(time=[j]),
+                np.asarray([times[j]]),
+            )
+            for j in range(len(t_idxs))
+        ]
 
     # -----------------------------------------------------------------------------
     def _ret_tensor(self, source_ds, target_ds):

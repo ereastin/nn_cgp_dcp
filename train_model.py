@@ -20,7 +20,7 @@ from TrainHelper import TrainHelper
 from simple import Simple
 from Dummy import Dummy
 # datasets
-from OTPrecipDataset import OTPrecipDataset
+from OTPrecipDataset import OTPrecipDataset, collate_samples
 # other
 from decorators import timeit
 from loss import SqueezeNet
@@ -265,13 +265,7 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
     # Create sampler
     sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank) if ddp else None
 
-    # Stack per-timestep items into fixed-size batches
-    def collate(batch):
-        source = torch.stack([b[0] for b in batch])
-        target = torch.stack([b[1] for b in batch])
-        time_id = np.concatenate([b[2] for b in batch])
-        return source, target, time_id
-
+    # Batch timesteps into fixed-size tensors (or concatenated xarray Datasets)
     # Create training loader
     if sampler:
         train_loader = DataLoader(
@@ -279,7 +273,7 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
             batch_size=BATCH_SIZE,
             sampler=sampler,
             num_workers=n_workers,
-            collate_fn=collate,
+            collate_fn=collate_samples,
             prefetch_factor=prefetch,
             drop_last=True,
         )
@@ -289,7 +283,7 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
             batch_size=BATCH_SIZE,
             shuffle=shuffle,
             num_workers=n_workers,
-            collate_fn=collate,
+            collate_fn=collate_samples,
             prefetch_factor=prefetch,
             drop_last=True,
             persistent_workers=True
@@ -301,7 +295,7 @@ def prep_loaders(exp, model_name, rank, world_size, ddp=False, drop_vars=[]):
         batch_size=BATCH_SIZE,
         shuffle=False,
         num_workers=n_workers,
-        collate_fn=collate,
+        collate_fn=collate_samples,
         prefetch_factor=prefetch,
     )
 

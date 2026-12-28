@@ -20,7 +20,7 @@ import xarray as xr
 import pandas as pd
 
 # custom imports
-from OTPrecipDataset import OTPrecipDataset
+from OTPrecipDataset import OTPrecipDataset, collate_samples
 from simple import Simple
 import mcs_data as mcs
 from analysis_utils import *
@@ -412,22 +412,12 @@ def prep_loader(model_name, exp, mode='test', drop_vars=[]):
         cesm_exp=CESM_EXP
     )
 
-    def collate(batch):
-        time_id = np.concatenate([b[2] for b in batch])
-        if RET_AS_TNSR:
-            source = torch.stack([b[0] for b in batch])
-            target = torch.stack([b[1] for b in batch])
-        else:
-            source = xr.concat([b[0] for b in batch], dim='time')
-            target = xr.concat([b[1] for b in batch], dim='time')
-        return source, target, time_id
-
     test_loader = DataLoader(
         test_ds,
         batch_size=TEST_BATCH_SIZE,
         shuffle=False,
         num_workers=n_workers,
-        collate_fn=collate,
+        collate_fn=collate_samples,
         pin_memory=False,
     )
 

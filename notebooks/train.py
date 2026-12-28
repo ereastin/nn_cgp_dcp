@@ -44,7 +44,7 @@ from TrainHelper import TrainHelper
 from simple import Simple
 from Dummy import Dummy
 # datasets
-from OTPrecipDataset import OTPrecipDataset
+from OTPrecipDataset import OTPrecipDataset, collate_samples
 # other
 from loss import SqueezeNet, huber, mse, wt_mse, mae
 
@@ -185,20 +185,14 @@ def prep_loaders(exp, model_name, drop_vars=[]):
     train_ds = OTPrecipDataset('train', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
     val_ds = OTPrecipDataset('val', exp, model_name, sel_mcs=MCS, drop_vars=drop_vars)
 
-    # Stack per-timestep items into fixed-size batches
-    def collate(batch):
-        source = torch.stack([b[0] for b in batch])
-        target = torch.stack([b[1] for b in batch])
-        time_id = np.concatenate([b[2] for b in batch])
-        return source, target, time_id
-
+    # Batch timesteps into fixed-size tensors (or concatenated xarray Datasets)
     # Create training loader
     train_loader = DataLoader(
         train_ds,
         batch_size=BATCH_SIZE,
         shuffle=shuffle,
         num_workers=n_workers,
-        collate_fn=collate,
+        collate_fn=collate_samples,
         prefetch_factor=prefetch,
         drop_last=True,
         persistent_workers=True
@@ -210,7 +204,7 @@ def prep_loaders(exp, model_name, drop_vars=[]):
         batch_size=BATCH_SIZE,
         shuffle=False,
         num_workers=n_workers,
-        collate_fn=collate,
+        collate_fn=collate_samples,
         prefetch_factor=prefetch,
     )
 

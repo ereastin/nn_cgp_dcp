@@ -12,17 +12,6 @@ ROI_H = slice(9, 72)    # 53-row CUS ROI + 5-pixel halo per side
 ROI_W = slice(35, 110)  # 65-col CUS ROI + 5-pixel halo per side
 
 # ---------------------------------------------------------------------------------
-class ChannelLayerNorm(nn.Module):
-    def __init__(self, channels, eps=1e-5):
-        super(ChannelLayerNorm, self).__init__()
-        self.norm = nn.LayerNorm(channels, eps=eps)
-
-    def forward(self, x):
-        x = x.movedim(1, -1)
-        x = self.norm(x)
-        return x.movedim(-1, 1)
-
-# ---------------------------------------------------------------------------------
 def main():
     base = 30
     lin_act = 0.117
@@ -329,13 +318,19 @@ class invS1(nn.Module):
     def __init__(self, base, in_depth, b=False, drop_p=0.0, attn=False):
         super(invS1, self).__init__()
         self.attn = attn
-        self.net = Upsample2(2 * base, b=b)  # TODO: this needs to change based on if S1 reduces size or not
+        self.net = Upsample2(2 * base, b=b, drop_p=drop_p)  # TODO: this needs to change based on if S1 reduces size or not
         if attn:
             self.compress = Attn(4 * base, 2 * base, in_depth, b=b)
         else:
             self.compress = Conv3(2 * base, k=(14, 1, 1), s=1, p=0, b=b, drop_p=drop_p) if D == 16 else Conv3(2 * base, k=(8, 1, 1), s=1, p=0, b=b)
 
-    def forward(self, x, cat_in, out_shape):
+        # fuse full-resolution input skip with the upsampled decoder features
+        self.full_merge = nn.Sequential(
+            Conv2(2 * base, k=3, s=1, p='same', b=b, drop_p=drop_p),
+            Conv2(2 * base, k=1, s=1, p=0, b=b, drop_p=drop_p)
+        )
+
+    def forward(self, x, cat_in, out_shape, full_in=None):
         printit(f'invS1: {x.shape, cat_in.shape}')
         if self.attn:
             cat_in = self.compress(x, cat_in)
@@ -345,6 +340,8 @@ class invS1(nn.Module):
 
         cat = torch.cat([x, cat_in], dim=1)
         x = self.net(cat, out_shape)
+        if full_in is not None:
+            x = self.full_merge(torch.cat([x, full_in], dim=1))
         printit(f'invS1 output: {x.shape}')
         return x
 
@@ -413,6 +410,8 @@ class Simple(nn.Module):
         self.depth = depth
 
         # down layers
+        # full-resolution 2D projection of the raw input (vertical collapse only)
+        self.stem_full = Conv3(2 * base, k=(depth, 1, 1), s=1, p=0, b=bias, drop_p=drop_p)
         self.s1 = S1(base, b=bias, drop_p=drop_p)  # conv
         self.s2 = S2(base, b=bias, drop_p=drop_p)  # 
         self.s3 = S3(base, b=bias, drop_p=drop_p)  # 
@@ -431,26 +430,7 @@ class Simple(nn.Module):
         self.is4 = invS4(base, b=bias)  #
         self.is3 = invS3(base, 7, b=bias, attn=ATTN)  #
         self.is2 = invS2(base, b=bias)  #
-        self.is1 = invS1(base, 13, b=bias, attn=ATTN)  #
-
-        # channel-wise LayerNorm with learnable affine parameters
-        self.ln_s1 = ChannelLayerNorm(2 * base)
-        self.ln_s2 = ChannelLayerNorm(5 * base)
-        self.ln_s3 = ChannelLayerNorm(6 * base)
-        self.ln_s4 = ChannelLayerNorm(12 * base)
-        self.ln_a = nn.ModuleList([ChannelLayerNorm(12 * base) for _ in range(Na)])
-        self.ln_ra = ChannelLayerNorm(24 * base)
-        self.ln_b = nn.ModuleList([ChannelLayerNorm(24 * base) for _ in range(Nb)])
-        self.ln_rb = ChannelLayerNorm(48 * base)
-        self.ln_c = nn.ModuleList([ChannelLayerNorm(48 * base) for _ in range(Nc)])
-        self.ln_irb = ChannelLayerNorm(24 * base)
-        self.ln_ib = ChannelLayerNorm(24 * base)
-        self.ln_ira = ChannelLayerNorm(12 * base)
-        self.ln_ia = ChannelLayerNorm(12 * base)
-        self.ln_is4 = ChannelLayerNorm(6 * base)
-        self.ln_is3 = ChannelLayerNorm(5 * base)
-        self.ln_is2 = ChannelLayerNorm(2 * base)
-        self.ln_is1 = ChannelLayerNorm(2 * base)
+        self.is1 = invS1(base, 13, b=bias, drop_p=drop_p, attn=ATTN)  #
 
         if ROI:  # 53H, 65W
             self.final = nn.Sequential(
@@ -483,29 +463,46 @@ class Simple(nn.Module):
                 nn.init.kaiming_normal_(m.weight, mode='fan_in', nonlinearity='relu')
                 if m.bias is not None:
                     nn.init.zeros_(m.bias)
+        # start attention gates mostly open
+        for m in self.modules():
+            if isinstance(m, Attn):
+                m.reset_gate_bias()
 
     def forward(self, x):
+        # full-resolution skip: project input vertically to 2D without reducing H/W
+        fullres = self.stem_full(x).squeeze(2)
+        fullres = F.layer_norm(fullres, fullres.shape[1:])
+
         # UNet downswing
-        s1 = self.ln_s1(self.s1(x))
-        s2 = self.ln_s2(self.s2(s1))
-        s3 = self.ln_s3(self.s3(s2))
-        s4 = self.ln_s4(self.s4(s3))
+        s1 = self.s1(x)
+        s1 = F.layer_norm(s1, s1.shape[1:])
+        s2 = self.s2(s1)
+        s2 = F.layer_norm(s2, s2.shape[1:])
+        s3 = self.s3(s2)
+        s3 = F.layer_norm(s3, s3.shape[1:])
+        s4 = self.s4(s3)
+        s4 = F.layer_norm(s4, s4.shape[1:])
 
         a = s4
-        for anet, ln in zip(self.a_n, self.ln_a):
-            a = ln(anet(a))
+        for anet in self.a_n:
+            a = anet(a)
+            a = F.layer_norm(a, a.shape[1:])
 
-        ra = self.ln_ra(self.ra(a))
+        ra = self.ra(a)
+        ra = F.layer_norm(ra, ra.shape[1:])
 
         b = ra
-        for bnet, ln in zip(self.b_n, self.ln_b):
-            b = ln(bnet(b))
+        for bnet in self.b_n:
+            b = bnet(b)
+            b = F.layer_norm(b, b.shape[1:])
 
-        rb = self.ln_rb(self.rb(b))
+        rb = self.rb(b)
+        rb = F.layer_norm(rb, rb.shape[1:])
 
         c = rb
-        for cnet, ln in zip(self.c_n, self.ln_c):
-            c = ln(cnet(c))
+        for cnet in self.c_n:
+            c = cnet(c)
+            c = F.layer_norm(c, c.shape[1:])
 
         # bottom of the UNet
         # reshape to 2D in/out
@@ -514,14 +511,22 @@ class Simple(nn.Module):
         printit(f'BOTTOM: {c.shape}')
 
         # UNet upswing
-        irb = self.ln_irb(self.irb(c, b.shape[3:]))
-        ib = self.ln_ib(self.ib(irb, b))
-        ira = self.ln_ira(self.ira(ib, a.shape[3:]))
-        ia = self.ln_ia(self.ia(ira, a))
-        is4 = self.ln_is4(self.is4(ia, s3.shape[3:]))
-        is3 = self.ln_is3(self.is3(is4, s3))
-        is2 = self.ln_is2(self.is2(is3, s1.shape[3:]))
-        is1 = self.ln_is1(self.is1(is2, s1, x.shape[3:]))
+        irb = self.irb(c, b.shape[3:])
+        irb = F.layer_norm(irb, irb.shape[1:])
+        ib = self.ib(irb, b)
+        ib = F.layer_norm(ib, ib.shape[1:])
+        ira = self.ira(ib, a.shape[3:])
+        ira = F.layer_norm(ira, ira.shape[1:])
+        ia = self.ia(ira, a)
+        ia = F.layer_norm(ia, ia.shape[1:])
+        is4 = self.is4(ia, s3.shape[3:])
+        is4 = F.layer_norm(is4, is4.shape[1:])
+        is3 = self.is3(is4, s3)
+        is3 = F.layer_norm(is3, is3.shape[1:])
+        is2 = self.is2(is3, s1.shape[3:])
+        is2 = F.layer_norm(is2, is2.shape[1:])
+        is1 = self.is1(is2, s1, x.shape[3:], fullres)
+        is1 = F.layer_norm(is1, is1.shape[1:])
 
         if ROI:
             is1 = is1[:, :, ROI_H, ROI_W]

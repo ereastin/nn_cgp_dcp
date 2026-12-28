@@ -10,11 +10,11 @@ class Attn(nn.Module):
         super(Attn, self).__init__()
         if twod:
             self.squeeze = nn.Sequential(
-                Conv2(c_int, k=1, s=1, p=0, b=b),
+                Conv2(c_out, k=1, s=1, p=0, b=b),
             )
         else:
             self.squeeze = nn.Sequential(
-                Conv3(c_int, k=(depth, 1, 1), s=1, p=0, b=b),
+                Conv3(c_out, k=(depth, 1, 1), s=1, p=0, b=b),
             )
 
         self.layer_sig = nn.Sequential(
@@ -24,10 +24,15 @@ class Attn(nn.Module):
             Conv2(c_int, k=1, s=1, p=0, b=b),
         )
         self.relu = nn.GELU()
+        # Raw 1x1 projection + sigmoid: no GELU/dropout before the gate.
         self.psi = nn.Sequential(
-            Conv2(1, k=1, s=1, p=0, b=b),
+            nn.Conv2d(c_int, 1, kernel_size=1, stride=1, padding=0, bias=True),
             nn.Sigmoid()
         )
+        self.reset_gate_bias()
+
+    def reset_gate_bias(self, value=2.0):
+        nn.init.constant_(self.psi[0].bias, value)
 
     def forward(self, gate, layer):
         layer = self.squeeze(layer).squeeze(2)
@@ -120,7 +125,7 @@ class Upsample2(nn.Module):
         
 
     def forward(self, x, size):
-        up = F.interpolate(x, size=size, mode='nearest')
+        up = F.interpolate(x, size=size, mode='bilinear', align_corners=False)
         return self.net(up)
 
 # ---------------------------------------------------------------------------------

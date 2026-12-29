@@ -49,6 +49,52 @@ def collate_samples(batch):
     return source, target, time_id
 
 ## ================================================================================
+def split_episodes(times):
+    """Episode id per timestep: maximal runs of exactly-3h-contiguous datetimes.
+
+    Episodes are the operational unit of sampling redundancy: consecutive 3h
+    timesteps of one storm period are near-duplicates (lag-1 target
+    autocorr ~0.8), while different episodes are effectively independent
+    scenes (~274 episodes cover the 10198-timestep train split).
+    """
+    dt = np.diff(times).astype('timedelta64[m]').astype(int) / 60.0
+    return np.cumsum(np.concatenate([[0], (dt != 3.0).astype(int)]))
+
+## ================================================================================
+class EpisodeBatchSampler(torch.utils.data.Sampler):
+    """Batches of timesteps drawn from distinct 3h-contiguous episodes.
+
+    Each batch = ``batch_size`` distinct episodes (without replacement), one
+    uniformly-random member each; members are re-drawn on every visit so every
+    timestep stays reachable and hour-of-day coverage stays unbiased (a fixed
+    stride would alias onto specific diurnal phases).  ``__len__`` matches the
+    old ``drop_last=True`` batch count, so LR schedules keyed to
+    ``len(train_loader)`` are unaffected.
+
+    Note the training marginal becomes uniform-over-episodes (timestep visit
+    rate ~ 1/episode length): long storm periods stop dominating gradients just
+    by lasting longer.  Validation should keep scoring every timestep.
+    """
+    def __init__(self, times, batch_size, seed=0):
+        ep_of = split_episodes(times)
+        members = [[] for _ in range(int(ep_of[-1]) + 1)]
+        for i, e in enumerate(ep_of):
+            members[int(e)].append(i)
+        self.members = [np.asarray(m, dtype=np.int64) for m in members]
+        self.n_episodes = len(self.members)
+        self.batch_size = min(batch_size, self.n_episodes)
+        self.n_batches = max(len(times) // batch_size, 1)  # drop_last semantics
+        self.rng = np.random.default_rng(seed)
+
+    def __iter__(self):
+        for _ in range(self.n_batches):
+            eps = self.rng.choice(self.n_episodes, self.batch_size, replace=False)
+            yield [int(self.members[e][self.rng.integers(len(self.members[e]))]) for e in eps]
+
+    def __len__(self):
+        return self.n_batches
+
+## ================================================================================
 def main():
     n_cpus = int(os.environ['SLURM_JOB_CPUS_PER_NODE'])
     cluster = LocalCluster(n_workers=n_cpus, memory_limit=None)  # have to specify this think it defaults to 4 or smthn
@@ -238,6 +284,11 @@ class OTPrecipDataset(Dataset):
     # -----------------------------------------------------------------------------
     def __len__(self):
         return len(self.indices)
+
+    # -----------------------------------------------------------------------------
+    def episode_batch_sampler(self, batch_size, seed=0):
+        """EpisodeBatchSampler over this split's timesteps (see split_episodes)."""
+        return EpisodeBatchSampler(self._times[self.indices], batch_size, seed=seed)
 
     # -----------------------------------------------------------------------------
     def __getitem__(self, idx):

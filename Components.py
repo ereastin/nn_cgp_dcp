@@ -195,14 +195,19 @@ class QuantileHead(nn.Module):
         self.incr = nn.LazyConv2d(len(self.grid) - 1, kernel_size=1, stride=1, padding=0, bias=True)
 
     def set_levels(self, levels):
-        """Init biases so channel k starts at ``levels[k]``; damp head weights.
+        """Init biases so channel k starts at ``levels[k]``; zero the head weights.
 
         ``levels`` are empirical train-set target quantiles in standardized
         log1p space (written by ``baselines.py`` to
         ``models/<name>/quantile_levels.json``).  Requires materialised
-        parameters (run the Lazy dry-run first).  Head weights are scaled by
-        0.1 so the head starts as a near-constant per-quantile climatology
-        field rather than climatology plus init noise.
+        parameters (run the Lazy dry-run first).
+
+        Zero weights make the initial output exactly the per-quantile
+        climatology field, and (unlike damped random weights) make the
+        break-out into spatially-structured predictions deterministic: head
+        weights grow from zero in the direction the pinball gradient wants,
+        after which gradients flow into the trunk.  Damped-kaiming heads sit
+        on a constant-field plateau where escape is a per-seed coin flip.
         """
         with torch.no_grad():
             lv = torch.as_tensor(list(levels), dtype=torch.float32,
@@ -210,8 +215,8 @@ class QuantileHead(nn.Module):
             gaps = (lv[1:] - lv[:-1]).clamp_min(1e-3)
             self.anchor.bias.copy_(lv[:1].to(self.anchor.bias.dtype))
             self.incr.bias.copy_(torch.log(torch.expm1(gaps)).to(self.incr.bias.dtype))
-            self.anchor.weight.mul_(0.1)
-            self.incr.weight.mul_(0.1)
+            self.anchor.weight.zero_()
+            self.incr.weight.zero_()
 
     def forward(self, x):
         a = self.anchor(x)

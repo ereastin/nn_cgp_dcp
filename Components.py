@@ -4,6 +4,15 @@ import torch.nn.functional as F
 
 EPS = 1e-5  # this is the default for BatchNorm
 
+
+def _group_norm(c_out, max_groups=8):
+    """GroupNorm with the largest valid group count up to max_groups."""
+    groups = next(
+        g for g in range(min(c_out, max_groups), 0, -1)
+        if c_out % g == 0
+    )
+    return nn.GroupNorm(groups, c_out)
+
 # ---------------------------------------------------------------------------------
 class Attn(nn.Module):
     def __init__(self, c_int, c_out, depth, b=False, twod=False):
@@ -43,15 +52,20 @@ class Attn(nn.Module):
 
 # ---------------------------------------------------------------------------------
 class Conv3(nn.Module):
-    def __init__(self, c_out, k=3, s=1, p=1, d=1, b=False, drop_p=0.0, res=False):
+    def __init__(self, c_out, k=3, s=1, p=1, d=1, b=False, drop_p=0.0, res=False, norm=False):
         super(Conv3, self).__init__()
         self.res = res
-        self.net = nn.Sequential(
+        layers = [
             nn.LazyConv3d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', dilation=d, bias=b),
+        ]
+        if norm:
+            layers.append(_group_norm(c_out))
+        layers.extend([
             nn.GELU(),
             #nn.NORM?3d(eps=EPS, track_running_stats=False),
             nn.Dropout3d(p=drop_p)
-        )
+        ])
+        self.net = nn.Sequential(*layers)
 
     def forward(self, x):
         if self.res:
@@ -61,15 +75,20 @@ class Conv3(nn.Module):
 
 # ---------------------------------------------------------------------------------
 class Conv2(nn.Module):
-    def __init__(self, c_out, k=3, s=1, p=1, d=1, b=False, drop_p=0.0, res=False):
+    def __init__(self, c_out, k=3, s=1, p=1, d=1, b=False, drop_p=0.0, res=False, norm=False):
         super(Conv2, self).__init__()
         self.res = res
-        self.net = nn.Sequential(
+        layers = [
             nn.LazyConv2d(c_out, kernel_size=k, stride=s, padding=p, padding_mode='replicate', dilation=d, bias=b),
+        ]
+        if norm:
+            layers.append(_group_norm(c_out))
+        layers.extend([
             nn.GELU(),
             #nn.NORM?2d(eps=EPS, track_running_stats=False),
             nn.Dropout2d(p=drop_p)
-        )
+        ])
+        self.net = nn.Sequential(*layers)
 
     def forward(self, x):
         if self.res:

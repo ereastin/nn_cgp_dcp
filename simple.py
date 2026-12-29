@@ -115,12 +115,12 @@ class A(nn.Module):
         self.lin_act = lin_act
         self.a_b1 = Conv3(base, k=1, s=1, p='same', b=b, drop_p=drop_p)
         self.a_b2 = nn.Sequential(
-            Conv3(base, k=1, s=1, p='same', b=b, drop_p=drop_p),
+            Conv3(base, k=1, s=1, p='same', b=b, drop_p=drop_p, norm=True),
             Conv3(base, k=3, s=1, p='same', b=b, drop_p=drop_p)
         )
         self.a_b3 = nn.Sequential(
-            Conv3(base, k=1, s=1, p='same', b=b, drop_p=drop_p),
-            Conv3(3 * base // 2, k=3, s=1, p='same', b=b, drop_p=drop_p),
+            Conv3(base, k=1, s=1, p='same', b=b, drop_p=drop_p, norm=True),
+            Conv3(3 * base // 2, k=3, s=1, p='same', b=b, drop_p=drop_p, norm=True),
             Conv3(2 * base, k=3, s=1, p='same', b=b, drop_p=drop_p)
         )
         self.combine = nn.LazyConv3d(12 * base, kernel_size=1, stride=1, padding=0, bias=b)
@@ -163,9 +163,9 @@ class B(nn.Module):
         self.lin_act = lin_act
         self.b_b1 = Conv3(6 * base, k=1, s=1, p='same', b=b, drop_p=drop_p)
         self.b_b2 = nn.Sequential(
-            Conv3(4 * base, k=1, s=1, p='same', b=b, drop_p=drop_p),
-            Conv3(5 * base, k=(1, 7, 1), s=1, p='same', b=b, drop_p=drop_p),
-            Conv3(6 * base, k=(1, 1, 7), s=1, p='same', b=b, drop_p=drop_p),
+            Conv3(4 * base, k=1, s=1, p='same', b=b, drop_p=drop_p, norm=True),
+            Conv3(5 * base, k=(1, 7, 1), s=1, p='same', b=b, drop_p=drop_p, norm=True),
+            Conv3(6 * base, k=(1, 1, 7), s=1, p='same', b=b, drop_p=drop_p, norm=True),
             Conv3(7 * base, k=(7, 1, 1), s=1, p='same', b=b, drop_p=drop_p)  # consider this?
         )
         self.combine = nn.LazyConv3d(24 * base, kernel_size=1, stride=1, padding=0, bias=b)
@@ -218,9 +218,9 @@ class C(nn.Module):
         self.lin_act = lin_act
         self.c_b1 = Conv3(6 * base, k=1, s=1, p=0, b=b, drop_p=drop_p)
         self.c_b2 = nn.Sequential(
-            Conv3(6 * base, k=1, s=1, p='same', b=b, drop_p=drop_p),
-            Conv3(7 * base, k=(1, 1, 3), s=1, p='same', b=b, drop_p=drop_p),
-            Conv3(8 * base, k=(1, 3, 1), s=1, p='same', b=b, drop_p=drop_p),
+            Conv3(6 * base, k=1, s=1, p='same', b=b, drop_p=drop_p, norm=True),
+            Conv3(7 * base, k=(1, 1, 3), s=1, p='same', b=b, drop_p=drop_p, norm=True),
+            Conv3(8 * base, k=(1, 3, 1), s=1, p='same', b=b, drop_p=drop_p, norm=True),
             Conv3(9 * base, k=(3, 1, 1), s=1, p='same', b=b, drop_p=drop_p),  # consider
         )
         self.combine = nn.LazyConv3d(48 * base, kernel_size=1, stride=1, padding=0, bias=b)

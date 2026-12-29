@@ -30,6 +30,53 @@ def quantile(pred, target, alpha=0.95):
     return torch.mean(torch.where(diff > 0, (1 - alpha) * diff, alpha * torch.abs(diff)))
 
 # ---------------------------------------------------------------------------------
+# Multi-quantile utilities.  Predictions/targets live in the standardized
+# log1p(precip) space produced by OTPrecipDataset.  Each channel of a
+# multi-quantile prediction estimates one conditional quantile; the mean
+# pinball over the grid is a proper score (optimum = the true conditional
+# quantile function at each grid level) and a discrete CRPS proxy.
+QUANTILE_GRID = [0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+
+def _grid_tensor(grid, like):
+    # (1, K, 1, ..., 1): quantile weights broadcast along every non-channel dim
+    return torch.as_tensor(grid, dtype=like.dtype, device=like.device).view(
+        (1, -1) + (1,) * max(like.dim() - 2, 0)
+    )
+
+# ---------------------------------------------------------------------------------
+def multi_quantile(pred, target, grid=QUANTILE_GRID):
+    """Mean pinball loss over ``grid``.
+
+    pred   (B, K, H, W) or (rows, K): channel/col k estimates the grid[k] quantile.
+    target (B, 1, H, W) or (rows, 1): broadcasts along the channel dimension.
+    """
+    diff = pred - target
+    w = _grid_tensor(grid, pred)
+    return torch.mean(torch.where(diff > 0, (1 - w) * diff, w * (-diff)))
+
+# ---------------------------------------------------------------------------------
+def pinball_per_quantile(pred, target, grid=QUANTILE_GRID):
+    """Per-channel pinball averaged over every dim but the channel; returns (K,)."""
+    diff = pred - target
+    w = _grid_tensor(grid, pred)
+    loss = torch.where(diff > 0, (1 - w) * diff, w * (-diff))
+    return loss.mean(dim=(0,) + tuple(range(2, loss.dim())))
+
+# ---------------------------------------------------------------------------------
+def quantile_mean(pred, grid=QUANTILE_GRID):
+    """Conditional-mean estimate by trapezoid integration of the quantile function.
+
+    Edge intervals [0, grid[0]] and [grid[-1], 1] are held at the nearest
+    fitted level; the lower edge is exact for this zero-inflated target (the
+    ~<=0.6 conditional quantile is log1p(0)).  Diagnostic use only -- score
+    models with multi_quantile / pinball_per_quantile.
+    """
+    a = _grid_tensor(grid, pred)
+    widths = (a[0, 1:, 0, 0] - a[0, :-1, 0, 0]).view(1, -1, 1, 1)
+    inner = (0.5 * (pred[:, :-1] + pred[:, 1:]) * widths).sum(dim=1, keepdim=True)
+    return a[0, :1] * pred[:, :1] + inner + (1 - a[0, -1:]) * pred[:, -1:]
+
+# ---------------------------------------------------------------------------------
 def neg_relu(pred):
     return torch.mean(F.relu(-1 * pred))  # relu set neg values to 0 --> switch
 

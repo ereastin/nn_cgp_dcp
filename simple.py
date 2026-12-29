@@ -410,10 +410,14 @@ class invS4(nn.Module):
 
 # ---------------------------------------------------------------------------------
 class Simple(nn.Module):
-    def __init__(self, in_size, depth=42, Na=1, Nb=1, Nc=1, base=32, bias=False, drop_p=0.0, lin_act=0.1, attn=False):
+    def __init__(self, in_size, depth=42, Na=1, Nb=1, Nc=1, base=32, bias=False, drop_p=0.0, lin_act=0.1, attn=False,
+                 q_grid=None):
         """
         Na, Nb, Nc: number of times to run through layers A, B, C
         Inception-ResNet-v1/2 use 5, 10, 5
+        q_grid: list of quantile levels; when given, the ROI head outputs one
+            channel per level (QuantileHead, monotone by construction) instead
+            of a single channel.  None keeps the legacy single-channel head.
         """
         super(Simple, self).__init__()
         self.depth = depth
@@ -465,7 +469,7 @@ class Simple(nn.Module):
         self.gn_is1 = _gn(2 * base)
 
         if ROI:  # 53H, 65W
-            self.final = nn.Sequential(
+            final_layers = [
                 Conv2(base, k=5, s=1, p=0, b=bias, drop_p=drop_p),
                 Conv2(base, k=3, s=1, p=0, b=bias, drop_p=drop_p),
                 Conv2(base, k=3, s=1, p=0, b=bias, drop_p=drop_p),
@@ -476,8 +480,13 @@ class Simple(nn.Module):
                 #Conv2(base, k=5, s=1, p=(0, 2), b=bias, drop_p=drop_p),
                 #Conv2(base, k=3, s=1, p=0, b=bias, drop_p=drop_p),
                 #Conv2(base, k=3, s=1, p=0, b=bias, drop_p=drop_p),
-                nn.LazyConv2d(1, kernel_size=1, stride=1, padding=0, bias=bias),
-            )
+            ]
+            if q_grid:
+                # multi-quantile head: channel k = q_grid[k] conditional quantile
+                final_layers.append(QuantileHead(q_grid))
+            else:
+                final_layers.append(nn.LazyConv2d(1, kernel_size=1, stride=1, padding=0, bias=bias))
+            self.final = nn.Sequential(*final_layers)
         else:
             self.final = nn.Sequential(
                 nn.LazyConv2d(1, kernel_size=1, stride=1, padding=0, bias=bias),
@@ -499,6 +508,19 @@ class Simple(nn.Module):
         for m in self.modules():
             if isinstance(m, Attn):
                 m.reset_gate_bias()
+
+    def init_quantile_levels(self, levels):
+        """Place each quantile channel at its empirical train-set value.
+
+        Call after the Lazy dry-run and ``init_conv_weights``: the Kaiming
+        re-init zeroes conv biases, so the level init must be (re)applied
+        afterwards.  ``levels`` comes from ``baselines.py`` via
+        ``models/<name>/quantile_levels.json``.
+        """
+        head = self.final[-1] if ROI else None
+        if not isinstance(head, QuantileHead):
+            raise RuntimeError('Simple was built without q_grid; no quantile head to init')
+        head.set_levels(levels)
 
     def forward(self, x):
         # full-resolution skip: project input vertically to 2D without reducing H/W

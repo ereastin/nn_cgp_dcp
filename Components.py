@@ -173,3 +173,47 @@ class SelectionUnit3(nn.Module):
 
     def forward(self, x):
         return x * self.net(x)
+
+# ---------------------------------------------------------------------------------
+class QuantileHead(nn.Module):
+    """Monotone-by-construction multi-quantile output head.
+
+    Channel k estimates the ``grid[k]`` quantile of the target (standardized
+    log1p(precip) space; expm1 is monotone so fitted quantiles transfer to mm
+    unchanged).  The anchor conv emits the lowest grid quantile and the
+    remaining channels are cumulative softplus increments, so predicted
+    quantile curves cannot cross.
+
+    Biases are always on: ``set_levels`` (call after the Lazy dry-run, e.g.
+    via ``Simple.init_quantile_levels``) places each channel at its empirical
+    train-set quantile so training starts from per-quantile climatology.
+    """
+    def __init__(self, grid):
+        super(QuantileHead, self).__init__()
+        self.grid = list(grid)
+        self.anchor = nn.LazyConv2d(1, kernel_size=1, stride=1, padding=0, bias=True)
+        self.incr = nn.LazyConv2d(len(self.grid) - 1, kernel_size=1, stride=1, padding=0, bias=True)
+
+    def set_levels(self, levels):
+        """Init biases so channel k starts at ``levels[k]``; damp head weights.
+
+        ``levels`` are empirical train-set target quantiles in standardized
+        log1p space (written by ``baselines.py`` to
+        ``models/<name>/quantile_levels.json``).  Requires materialised
+        parameters (run the Lazy dry-run first).  Head weights are scaled by
+        0.1 so the head starts as a near-constant per-quantile climatology
+        field rather than climatology plus init noise.
+        """
+        with torch.no_grad():
+            lv = torch.as_tensor(list(levels), dtype=torch.float32,
+                                 device=self.anchor.bias.device)
+            gaps = (lv[1:] - lv[:-1]).clamp_min(1e-3)
+            self.anchor.bias.copy_(lv[:1].to(self.anchor.bias.dtype))
+            self.incr.bias.copy_(torch.log(torch.expm1(gaps)).to(self.incr.bias.dtype))
+            self.anchor.weight.mul_(0.1)
+            self.incr.weight.mul_(0.1)
+
+    def forward(self, x):
+        a = self.anchor(x)
+        d = F.softplus(self.incr(x))
+        return torch.cat([a, a + torch.cumsum(d, dim=1)], dim=1)

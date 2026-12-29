@@ -12,6 +12,15 @@ ROI_H = slice(9, 72)    # 53-row CUS ROI + 5-pixel halo per side
 ROI_W = slice(35, 110)  # 65-col CUS ROI + 5-pixel halo per side
 
 # ---------------------------------------------------------------------------------
+def _gn(channels, max_groups=8):
+    """GroupNorm with the largest valid group count up to max_groups."""
+    groups = next(
+        g for g in range(min(channels, max_groups), 0, -1)
+        if channels % g == 0
+    )
+    return nn.GroupNorm(groups, channels)
+
+# ---------------------------------------------------------------------------------
 def main():
     base = 30
     lin_act = 0.117
@@ -432,6 +441,29 @@ class Simple(nn.Module):
         self.is2 = invS2(base, b=bias)  #
         self.is1 = invS1(base, 13, b=bias, drop_p=drop_p, attn=ATTN)  #
 
+        # block-level GroupNorm (batch-independent, no running stats)
+        self.gn_fullres = _gn(2 * base)
+
+        self.gn_s1 = _gn(2 * base)
+        self.gn_s2 = _gn(5 * base)
+        self.gn_s3 = _gn(6 * base)
+        self.gn_s4 = _gn(12 * base)
+
+        self.gn_a = nn.ModuleList([_gn(12 * base) for _ in range(Na)])
+        self.gn_ra = _gn(24 * base)
+        self.gn_b = nn.ModuleList([_gn(24 * base) for _ in range(Nb)])
+        self.gn_rb = _gn(48 * base)
+        self.gn_c = nn.ModuleList([_gn(48 * base) for _ in range(Nc)])
+
+        self.gn_irb = _gn(24 * base)
+        self.gn_ib = _gn(24 * base)
+        self.gn_ira = _gn(12 * base)
+        self.gn_ia = _gn(12 * base)
+        self.gn_is4 = _gn(6 * base)
+        self.gn_is3 = _gn(5 * base)
+        self.gn_is2 = _gn(2 * base)
+        self.gn_is1 = _gn(2 * base)
+
         if ROI:  # 53H, 65W
             self.final = nn.Sequential(
                 Conv2(base, k=5, s=1, p=0, b=bias, drop_p=drop_p),
@@ -471,38 +503,29 @@ class Simple(nn.Module):
     def forward(self, x):
         # full-resolution skip: project input vertically to 2D without reducing H/W
         fullres = self.stem_full(x).squeeze(2)
-        fullres = F.layer_norm(fullres, fullres.shape[1:])
+        fullres = self.gn_fullres(fullres)
 
         # UNet downswing
-        s1 = self.s1(x)
-        s1 = F.layer_norm(s1, s1.shape[1:])
-        s2 = self.s2(s1)
-        s2 = F.layer_norm(s2, s2.shape[1:])
-        s3 = self.s3(s2)
-        s3 = F.layer_norm(s3, s3.shape[1:])
-        s4 = self.s4(s3)
-        s4 = F.layer_norm(s4, s4.shape[1:])
+        s1 = self.gn_s1(self.s1(x))
+        s2 = self.gn_s2(self.s2(s1))
+        s3 = self.gn_s3(self.s3(s2))
+        s4 = self.gn_s4(self.s4(s3))
 
         a = s4
-        for anet in self.a_n:
-            a = anet(a)
-            a = F.layer_norm(a, a.shape[1:])
+        for anet, gn in zip(self.a_n, self.gn_a):
+            a = gn(anet(a))
 
-        ra = self.ra(a)
-        ra = F.layer_norm(ra, ra.shape[1:])
+        ra = self.gn_ra(self.ra(a))
 
         b = ra
-        for bnet in self.b_n:
-            b = bnet(b)
-            b = F.layer_norm(b, b.shape[1:])
+        for bnet, gn in zip(self.b_n, self.gn_b):
+            b = gn(bnet(b))
 
-        rb = self.rb(b)
-        rb = F.layer_norm(rb, rb.shape[1:])
+        rb = self.gn_rb(self.rb(b))
 
         c = rb
-        for cnet in self.c_n:
-            c = cnet(c)
-            c = F.layer_norm(c, c.shape[1:])
+        for cnet, gn in zip(self.c_n, self.gn_c):
+            c = gn(cnet(c))
 
         # bottom of the UNet
         # reshape to 2D in/out
@@ -511,22 +534,14 @@ class Simple(nn.Module):
         printit(f'BOTTOM: {c.shape}')
 
         # UNet upswing
-        irb = self.irb(c, b.shape[3:])
-        irb = F.layer_norm(irb, irb.shape[1:])
-        ib = self.ib(irb, b)
-        ib = F.layer_norm(ib, ib.shape[1:])
-        ira = self.ira(ib, a.shape[3:])
-        ira = F.layer_norm(ira, ira.shape[1:])
-        ia = self.ia(ira, a)
-        ia = F.layer_norm(ia, ia.shape[1:])
-        is4 = self.is4(ia, s3.shape[3:])
-        is4 = F.layer_norm(is4, is4.shape[1:])
-        is3 = self.is3(is4, s3)
-        is3 = F.layer_norm(is3, is3.shape[1:])
-        is2 = self.is2(is3, s1.shape[3:])
-        is2 = F.layer_norm(is2, is2.shape[1:])
-        is1 = self.is1(is2, s1, x.shape[3:], fullres)
-        is1 = F.layer_norm(is1, is1.shape[1:])
+        irb = self.gn_irb(self.irb(c, b.shape[3:]))
+        ib = self.gn_ib(self.ib(irb, b))
+        ira = self.gn_ira(self.ira(ib, a.shape[3:]))
+        ia = self.gn_ia(self.ia(ira, a))
+        is4 = self.gn_is4(self.is4(ia, s3.shape[3:]))
+        is3 = self.gn_is3(self.is3(is4, s3))
+        is2 = self.gn_is2(self.is2(is3, s1.shape[3:]))
+        is1 = self.gn_is1(self.is1(is2, s1, x.shape[3:], fullres))
 
         if ROI:
             is1 = is1[:, :, ROI_H, ROI_W]

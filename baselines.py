@@ -22,7 +22,12 @@ standardized with the model dir's norm_vars.json stats.  The probes are fit
 on a seeded subsample of train timesteps and scored on every val timestep.
 
 Usage (repo root, cusnn env):
-    python baselines.py NNall_JJA_F00h [--n-train 2400] [--epochs 12] [--seed 0]
+    python baselines.py NNall_JJA_F00h [--grid 0.1,0.25,0.5,0.75,0.9,0.95]
+                                       [--n-train 2400] [--epochs 12] [--seed 0]
+
+--grid selects the quantile grid (default: loss.QUANTILE_GRID) and rewrites
+models/<model>/quantile_levels.json + the ladder for it; switching the model
+between grids is therefore just a baselines.py run with the other --grid.
 """
 import argparse
 import json
@@ -97,7 +102,7 @@ def build_features(time_idx, mds, stats):
 
 
 ## ================================================================================
-def fit_probe(model, X, Y, levels, dev, epochs, lr=2e-3, wd=1e-2, bs=1 << 19):
+def fit_probe(model, X, Y, levels, grid, dev, epochs, lr=2e-3, wd=1e-2, bs=1 << 19):
     """Train a per-pixel probe with multi_quantile; X (rows, 14), Y (rows,)."""
     model = model.to(dev)
     with torch.no_grad():  # start from per-quantile climatology, like the CNN head
@@ -110,7 +115,7 @@ def fit_probe(model, X, Y, levels, dev, epochs, lr=2e-3, wd=1e-2, bs=1 << 19):
         perm = torch.randperm(n, device=dev)
         for i in range(0, n, bs):
             idx = perm[i:i + bs]
-            loss = multi_quantile(model(Xt[idx]), Yt[idx][:, None])
+            loss = multi_quantile(model(Xt[idx]), Yt[idx][:, None], grid)
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -128,7 +133,7 @@ def eval_rows(model, X, Y, dev, grid, bs=1 << 20):
             xb = torch.from_numpy(X[i:i + bs]).to(dev)
             yb = torch.from_numpy(Y[i:i + bs]).to(dev)
             pred = model(xb)
-            tot += multi_quantile(pred, yb[:, None]).item() * xb.shape[0]
+            tot += multi_quantile(pred, yb[:, None], grid).item() * xb.shape[0]
             pq = pinball_per_quantile(pred, yb[:, None], grid) * xb.shape[0]
             per_q = pq if per_q is None else per_q + pq
             n += xb.shape[0]
@@ -156,6 +161,8 @@ def main():
                     help='train-subsample timesteps for the probes (default 2400)')
     ap.add_argument('--epochs', type=int, default=12, help='probe epochs (default 12)')
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--grid', type=str, default=None,
+                    help='comma-separated quantile levels (default: loss.QUANTILE_GRID)')
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -165,7 +172,7 @@ def main():
     model_dir = REPO / 'models' / args.model
     stats = json.load(open(model_dir / 'norm_vars.json'))
     LOG_MN, LOG_STD = stats['precipitation_log1p_mn'], stats['precipitation_log1p_std']
-    grid = QUANTILE_GRID
+    grid = [float(v) for v in args.grid.split(',')] if args.grid else list(QUANTILE_GRID)
     K = len(grid)
 
     splits = json.load(open(model_dir / 'data_splits.json'))
@@ -226,12 +233,12 @@ def main():
     Xtr, Xva = X[:Ntr * P], X[Ntr * P:]
     Ytr, Yva = Y[:Ntr * P], Y[Ntr * P:]
 
-    lin = fit_probe(nn.Linear(14, K), Xtr, Ytr, levels, dev, epochs=args.epochs)
+    lin = fit_probe(nn.Linear(14, K), Xtr, Ytr, levels, grid, dev, epochs=args.epochs)
     res['linear-14'] = eval_rows(lin, Xva, Yva, dev, grid)
 
     mlp = nn.Sequential(nn.Linear(14, 64), nn.GELU(),
                         nn.Linear(64, 64), nn.GELU(), nn.Linear(64, K))
-    fit_probe(mlp, Xtr, Ytr, levels, dev, epochs=args.epochs)
+    fit_probe(mlp, Xtr, Ytr, levels, grid, dev, epochs=args.epochs)
     res['MLP-14 (line to beat)'] = eval_rows(mlp, Xva, Yva, dev, grid)
 
     # ---- report ----

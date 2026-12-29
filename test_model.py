@@ -438,32 +438,48 @@ def load_model(model_inst, params_pth, device):
 # ---------------------------------------------------------------------------------
 class MeanFieldAdapter(nn.Module):
     """Reduce a multi-quantile Simple to the single-channel field the testing
-    stack expects: the trapezoid conditional-mean estimate over the quantile
-    channels, in the same standardized log1p space as legacy single-channel
-    outputs, so unstandardization/plots/composites work unchanged.
+    stack expects, so unstandardization/plots/composites work unchanged.
 
-    The raw quantile model stays accessible as ``self.net`` for per-quantile
-    work.  NOTE: the mean estimate truncates the top edge of the quantile
-    function at the model's highest grid level.  Measured on the train target:
-    a 6-level grid (ends at q95) reads ~40% low in mm (the top-5% of pixels
-    carries ~78% of rain mass); a 7-level grid with q0.99 reads ~6% high.
-    Correlation, phase and per-quantile diagnostics are unaffected either
-    way; for mm-level claims prefer the quantile channels (model.net).
+    space='mm' (recommended): unstandardize each quantile channel to mm FIRST,
+    then apply the trapezoid weights -> an arithmetic-mean (E[Y|X]) estimate.
+    Measured against true quantiles on this target: +~5% (essentially
+    unbiased); diurnal composites recover ~94% of observed amplitude.
+
+    space='log': trapezoid in standardized log1p space, then unstandardize ->
+    E[log1p(Y)|X] mapped back, a geometric-type mean.  Jensen's inequality
+    puts this far below the arithmetic mean for zero-inflated rain (domain
+    mean reads ~-0.23 mm/3h low; composites attenuated to ~46% of observed
+    even for a perfectly calibrated model).  Kept only for continuity with
+    legacy single-channel outputs, which had the same semantics.
+
+    For intensity-scale fields, do not use the mean at all: read the raw
+    quantile channels (model.net(x)[:, 4/5/6] = q90/q95/q99 in mm).
     """
-    def __init__(self, net):
+    def __init__(self, net, norm_vars_pth=None, space='log'):
         super(MeanFieldAdapter, self).__init__()
         self.net = net
         self.q_grid = net.final[-1].grid
+        self.space = space
+        self.mn = self.sd = None
+        if space == 'mm':
+            with open(norm_vars_pth) as f:
+                _st = json.load(f)
+            self.mn = _st['precipitation_log1p_mn']
+            self.sd = _st['precipitation_log1p_std']
 
     def forward(self, x):
-        return quantile_mean(self.net(x), self.q_grid)
+        q = self.net(x)
+        if self.space == 'mm':
+            q = torch.expm1(torch.clamp(q * self.sd + self.mn, max=10.0)).clamp_min(0)
+        return quantile_mean(q, self.q_grid)
 
 # ---------------------------------------------------------------------------------
-def mean_field(net):
+def mean_field(net, norm_vars_pth=None, space='log'):
     """Wrap quantile-head models in MeanFieldAdapter; legacy models pass through."""
     final = getattr(net, 'final', None)
     head = final[-1] if isinstance(final, nn.Sequential) else final
-    return MeanFieldAdapter(net) if isinstance(head, QuantileHead) else net
+    return MeanFieldAdapter(net, norm_vars_pth=norm_vars_pth, space=space) \
+        if isinstance(head, QuantileHead) else net
 
  
 

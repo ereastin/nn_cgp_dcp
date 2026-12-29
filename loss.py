@@ -71,8 +71,14 @@ def quantile_mean(pred, grid=QUANTILE_GRID):
 
     Edge intervals [0, grid[0]] and [grid[-1], 1] are held at the nearest
     fitted level; the lower edge is exact for this zero-inflated target (the
-    ~<=0.6 conditional quantile is log1p(0)).  Diagnostic use only -- score
-    models with multi_quantile / pinball_per_quantile.
+    ~<=0.6 conditional quantile is log1p(0)).
+
+    Space matters: fed standardized log1p channels this estimates
+    E[log1p(Y)|X] (a geometric-type mean after expm1 -- strongly below the
+    arithmetic mean by Jensen).  Feed channels unstandardized to mm FIRST for
+    an arithmetic E[Y|X] estimate (see test_model.MeanFieldAdapter(space=...)).
+    Diagnostic use only -- score models with multi_quantile /
+    pinball_per_quantile.
     """
     a = _grid_tensor(grid, pred)
     widths = (a[0, 1:, 0, 0] - a[0, :-1, 0, 0]).view(1, -1, 1, 1)

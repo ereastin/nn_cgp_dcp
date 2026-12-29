@@ -22,6 +22,8 @@ import pandas as pd
 # custom imports
 from OTPrecipDataset import OTPrecipDataset, collate_samples
 from simple import Simple
+from Components import QuantileHead
+from loss import quantile_mean
 import mcs_data as mcs
 from analysis_utils import *
 
@@ -394,8 +396,12 @@ def prep_model(hyperparams_pth, model_obj, n_channels, depth):
     lin_act = hps['lin_act']
     bias = hps['bias']
     drop_p = hps['drop_p']
+    # multi-quantile checkpoints store their grid in hyperparams.json; older
+    # single-channel models have no q_grid key and build the legacy head.
+    q_grid = hps.get('q_grid')
 
-    return model_obj(n_channels, depth=depth, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias, drop_p=drop_p, lin_act=lin_act)
+    return model_obj(n_channels, depth=depth, Na=Na, Nb=Nb, Nc=Nc, base=base, bias=bias,
+                     drop_p=drop_p, lin_act=lin_act, q_grid=q_grid)
 
 # ---------------------------------------------------------------------------------
 def prep_loader(model_name, exp, mode='test', drop_vars=[]):
@@ -428,6 +434,37 @@ def prep_loader(model_name, exp, mode='test', drop_vars=[]):
 def load_model(model_inst, params_pth, device):
     model_inst.load_state_dict(torch.load(params_pth, map_location=device))
     return model_inst
+
+# ---------------------------------------------------------------------------------
+class MeanFieldAdapter(nn.Module):
+    """Reduce a multi-quantile Simple to the single-channel field the testing
+    stack expects: the trapezoid conditional-mean estimate over the quantile
+    channels, in the same standardized log1p space as legacy single-channel
+    outputs, so unstandardization/plots/composites work unchanged.
+
+    The raw quantile model stays accessible as ``self.net`` for per-quantile
+    work.  NOTE: the mean estimate truncates the top edge of the quantile
+    function at the model's highest grid level.  Measured on the train target:
+    a 6-level grid (ends at q95) reads ~40% low in mm (the top-5% of pixels
+    carries ~78% of rain mass); a 7-level grid with q0.99 reads ~6% high.
+    Correlation, phase and per-quantile diagnostics are unaffected either
+    way; for mm-level claims prefer the quantile channels (model.net).
+    """
+    def __init__(self, net):
+        super(MeanFieldAdapter, self).__init__()
+        self.net = net
+        self.q_grid = net.final[-1].grid
+
+    def forward(self, x):
+        return quantile_mean(self.net(x), self.q_grid)
+
+# ---------------------------------------------------------------------------------
+def mean_field(net):
+    """Wrap quantile-head models in MeanFieldAdapter; legacy models pass through."""
+    final = getattr(net, 'final', None)
+    head = final[-1] if isinstance(final, nn.Sequential) else final
+    return MeanFieldAdapter(net) if isinstance(head, QuantileHead) else net
+
  
 
 # ---------------------------------------------------------------------------------

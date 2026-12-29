@@ -35,7 +35,10 @@ def quantile(pred, target, alpha=0.95):
 # multi-quantile prediction estimates one conditional quantile; the mean
 # pinball over the grid is a proper score (optimum = the true conditional
 # quantile function at each grid level) and a discrete CRPS proxy.
-QUANTILE_GRID = [0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+# q0.99 anchors the top edge of quantile_mean: without it the flat
+# [0.95, 1] edge undercredits the heavy tail (mm means read ~40% low on
+# this target); with it the bias is ~6% (measured on train quantiles).
+QUANTILE_GRID = [0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
 
 def _grid_tensor(grid, like):
     # (1, K, 1, ..., 1): quantile weights broadcast along every non-channel dim

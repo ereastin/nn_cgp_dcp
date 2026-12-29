@@ -163,8 +163,7 @@ class SqueezeNet(nn.Module):
             return x
 
         mse_loss = mse(pred, target)  # standardized log1p space
-        huber_loss = F.huber_loss(pred, target, delta=2.)
-        #quantile_loss = quantile(pred, target, alpha=0.75)
+        quantile_loss = quantile(pred, target, alpha=0.95)
         #q2_loss = quantile(pred, target, alpha=0.95)
         #fft = fft(pred, target)
         #mae_loss = mae(pred, target)
@@ -174,6 +173,11 @@ class SqueezeNet(nn.Module):
         # pred/target are standardized log1p(precip). Penalize predictions
         # below log1p(0) (i.e. physically negative) in physical units.
         log_pred = pred * self.log1p_std + self.log1p_mn
+        log_targ = target * self.log1p_std + self.log1p_mn
+        targ_phys = torch.expm1(torch.clamp(log_targ, max=10.0)).clamp_min(0)
+        # base weight 1 for spatial structure; upweight wet/high-intensity pixels
+        wt = 1.0 + 1. * torch.tanh(targ_phys / 3.0)  # tune 0.5 / 5.0
+        huber_loss = (F.huber_loss(pred, target, delta=2., reduction='none') * wt).mean()
         neg_pen_loss = F.relu(-torch.expm1(torch.clamp(log_pred, max=0.0))).mean()
 
         # SqueezeNet perceptual input is already normalized log1p(precip).
@@ -192,7 +196,7 @@ class SqueezeNet(nn.Module):
         #print(f'Perceptual: {1e-3 * perceptual_loss.item()}', f'MAE: {mae_loss.item()}')
                 #, f'Q1: {quantile_loss.item() * 5}', f'Q2: {2 * q2_loss.item()}', f'ReLU: {neg_pen_loss.item()}')
         ## R1
-        return 5e-4 * perceptual_loss, huber_loss, neg_pen_loss
+        return 1e-3 * perceptual_loss, huber_loss, neg_pen_loss, quantile_loss
         # + 5 * quantile_loss \
         # + 2 * q2_loss \
         # + neg_pen_loss

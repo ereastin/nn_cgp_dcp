@@ -99,6 +99,61 @@ def perturb(ds, perturb_dict):
         ds = _perturb(ds, instr)
     return ds
 
+# -----------------------------------------------------------------------------
+def perturb_tensor(x, spec, var_index, lev_values=None, gen=None):
+    """Torch-space mirror of _perturb for (B, C, L, H, W) input tensors.
+
+    Implemented types (the ones the cached importance battery needs):
+      'shuffle' -- per timestep, jointly flatten + randperm the selected
+                   levels' fields: destroys spatial structure, preserves the
+                   per-timestep marginal (the xarray 'shuffle' semantics;
+                   region masks are ignored for shuffle, as there).
+      'scale'   -- masked multiply (level slice, optional lat/lon region).
+    'hshear'/'vshear'/'mean' are NOT ported -- use the xarray _perturb path
+    if those experiments are ever needed.
+
+    All implemented perturbations are linear, and the per-var affine
+    standardization commutes with them, so raw- or standardized-space inputs
+    give identical results.
+
+    x: (B, C, L, H, W) tensor (raw or standardized).
+    spec: dict with var/type/levels(/scale/region/invert) -- same vocabulary
+        as _perturb, but levels is the level VALUE(S) to perturb.
+    var_index: {var_name: channel index} matching the model input order.
+    lev_values: 1-D pressure levels of the L axis (default LEV).
+    gen: torch.Generator, seeded per experiment/realization so shuffles are
+        reproducible.
+    """
+    import torch
+    lev_values = LEV if lev_values is None else np.asarray(lev_values)
+    vi = var_index[spec['var']]
+    levels = spec.get('levels')
+    lev_mask = (np.isin(lev_values, np.atleast_1d(levels)) if levels is not None
+                else np.ones(len(lev_values), dtype=bool))
+    lev_idx = torch.as_tensor(np.flatnonzero(lev_mask), device=x.device)
+    out = x.clone()
+    match spec['type']:
+        case 'shuffle':
+            for b in range(x.shape[0]):
+                sub = x[b, vi, lev_idx]                     # (Lsel, H, W) copy
+                flat = sub.reshape(-1)
+                perm = flat[torch.randperm(flat.numel(), generator=gen)]
+                out[b, vi, lev_idx] = perm.reshape(sub.shape)
+        case 'scale':
+            m = torch.zeros(x.shape[2], *x.shape[3:], dtype=x.dtype, device=x.device)
+            m[lev_idx] = 1.0
+            region = spec.get('region')
+            if region is not None:
+                r = torch.as_tensor(region, dtype=x.dtype, device=x.device)
+                if spec.get('invert', False):
+                    r = 1.0 - r
+                m = m * r
+            out[:, vi] = torch.where(m > 0, x[:, vi] * spec['scale'], x[:, vi])
+        case _:
+            raise NotImplementedError(
+                f"perturb type {spec['type']!r} not ported to tensors; use the xarray _perturb path")
+    return out
+
 # ---------------------------------------------------------------------------------
 def build_exp_note(perturb_dict, note):
     if perturb_dict == {}:

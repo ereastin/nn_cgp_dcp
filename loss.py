@@ -47,15 +47,28 @@ def _grid_tensor(grid, like):
     )
 
 # ---------------------------------------------------------------------------------
-def multi_quantile(pred, target, grid=QUANTILE_GRID):
+def multi_quantile(pred, target, grid=QUANTILE_GRID, weights=None):
     """Mean pinball loss over ``grid``.
 
     pred   (B, K, H, W) or (rows, K): channel/col k estimates the grid[k] quantile.
     target (B, 1, H, W) or (rows, 1): broadcasts along the channel dimension.
+
+    weights: optional length-K channel weights (default: uniform).  A
+    TRAINING-only knob -- it scales each channel's gradient share without
+    changing what any channel converges to (pinball is proper per channel).
+    All scoring conventions (pinball_per_quantile, the baselines ladder,
+    coverage) stay uniform regardless.  Suggested for the 7-level grid:
+    [1,1,1,1,1,1,0.2] -> q99 at ~0.03 (its downstream stake), shared channels
+    near their 6-grid weight.
     """
     diff = pred - target
     w = _grid_tensor(grid, pred)
-    return torch.mean(torch.where(diff > 0, (1 - w) * diff, w * (-diff)))
+    loss = torch.where(diff > 0, (1 - w) * diff, w * (-diff))
+    if weights is None:
+        return torch.mean(loss)
+    cw = torch.as_tensor(weights, dtype=pred.dtype, device=pred.device)
+    cw = (cw / cw.sum()).view((1, -1) + (1,) * max(pred.dim() - 2, 0))
+    return torch.mean((loss * cw).sum(dim=1))
 
 # ---------------------------------------------------------------------------------
 def pinball_per_quantile(pred, target, grid=QUANTILE_GRID):

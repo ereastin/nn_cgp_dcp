@@ -18,6 +18,11 @@ DRY = False  # TODO: allow assignment from outside
 MET_ZARR = str(scratch/'cus.zarr')
 PRECIP_ZARR = str(scratch/'mswepv3.zarr')
 
+# CESM zarr stores use the native CESM names for these two fields.
+CESM_RUN_ALIASES = {'ctrl': 'ctrl', 'control': 'ctrl', '4k': '4k'}
+CESM_SOURCE_VAR_MAP = {'Z3': 'H', 'Q': 'QV'}
+CESM_TARGET_VAR_MAP = {'PRECT': 'precipitation'}
+
 ## ================================================================================
 class BatchedSample(tuple):
     """Marks a sample that is already batched.
@@ -136,13 +141,28 @@ class OTPrecipDataset(Dataset):
         self._MCS = sel_mcs
         self._CESM = True if mode == 'cesm' else False
         self._CESM_EXP = cesm_exp
-        self._drop_vars = drop_vars
+        if self._CESM:
+            if met_path == MET_ZARR or precip_path == PRECIP_ZARR:
+                run = CESM_RUN_ALIASES.get(cesm_exp.lstrip('.').lower())
+                if run is None:
+                    raise ValueError(
+                        f'Unrecognized cesm_exp={cesm_exp!r}; expected one of '
+                        f'{sorted(CESM_RUN_ALIASES)} or explicit met_path/precip_path'
+                    )
+                if met_path == MET_ZARR:
+                    met_path = str(scratch / f'cesm_{run}_met.zarr')
+                if precip_path == PRECIP_ZARR:
+                    precip_path = str(scratch / f'cesm_{run}_p.zarr')
+            # PS is stored for analysis but is not a model input.
+            self._drop_vars = [CESM_SOURCE_VAR_MAP.get(v, v) for v in drop_vars]
+            if 'PS' not in self._drop_vars:
+                self._drop_vars.append('PS')
+        else:
+            self._drop_vars = list(drop_vars)
         self.met_path = met_path
         self.precip_path = precip_path
 
-        if mode == 'cesm':
-            raise NotImplementedError('CESM mode is not available from the zarr stores')
-        if not sel_mcs:
+        if not sel_mcs and not self._CESM:
             print('WARNING: zarr stores are already MCS-filtered; sel_mcs=False has no effect')
 
         _, self.season, forecast = self.model_name.split('_')
@@ -224,7 +244,8 @@ class OTPrecipDataset(Dataset):
               FORECAST: {self._FORECAST}
               LEAD TIME (HRS): {self._LEAD_TIME_HOURS}
               MCS: {self._MCS}
-              CESM: False
+              CESM: {self._CESM}
+              CESM EXP: {self._CESM_EXP}
               STANDARDIZE: {self._STANDARDIZE}
               SHUFFLE: {self._SHUFFLE}
               RETURN TENSOR: {self._RET_AS_TNSR}
@@ -232,20 +253,43 @@ class OTPrecipDataset(Dataset):
         ''')
 
     # -----------------------------------------------------------------------------
+    @staticmethod
+    def _normalize_times(times):
+        """Convert cftime/python-datetime arrays to plain numpy datetime64."""
+        times = np.asarray(times)
+        if np.issubdtype(times.dtype, np.datetime64):
+            return times
+        norm = []
+        for t in times:
+            if isinstance(t, np.datetime64):
+                norm.append(t)
+            else:
+                norm.append(np.datetime64(
+                    f'{t.year:04d}-{t.month:02d}-{t.day:02d}T'
+                    f'{getattr(t, "hour", 0):02d}:{getattr(t, "minute", 0):02d}:'
+                    f'{getattr(t, "second", 0):02d}'
+                ))
+        return np.asarray(norm, dtype='datetime64[ns]')
+
+    # -----------------------------------------------------------------------------
     def _build_split_indices(self):
         ds = xr.open_zarr(self.met_path, chunks=None)
-        self._times = ds.time.values.copy()
+        met_times = self._normalize_times(ds.time.values)
         ds.close()
 
         ds = xr.open_zarr(self.precip_path, chunks=None)
-        precip_times = ds.time.values.copy()
+        precip_times = self._normalize_times(ds.time.values)
         ds.close()
-        if not np.array_equal(self._times, precip_times):
+        if not np.array_equal(met_times, precip_times):
             raise ValueError('Met and precip zarr time coordinates do not match')
+        self._times = met_times
 
         split_idx = []
         for year, month, week in self.t_strs:
-            days = futils._get_wk_days_leap(year, month, week)
+            if self._CESM:
+                days = futils._get_wk_days_no_leap(year, month, week)
+            else:
+                days = futils._get_wk_days_leap(year, month, week)
             start = days[0]
             end = days[-1] + np.timedelta64(1, 'D')
             split_idx.append(np.flatnonzero((self._times >= start) & (self._times < end)))
@@ -274,11 +318,32 @@ class OTPrecipDataset(Dataset):
         # chunks=None reads straight from zarr in the calling worker: no dask graph
         # per batch and no dask thread pool to oversubscribe / deadlock on fork.
         if self._source_ds is None:
-            self._source_ds = xr.open_zarr(
-                self.met_path, chunks=None, drop_variables=self._drop_vars
-            )
+            if self._CESM:
+                ds = xr.open_zarr(self.met_path, chunks=None)
+                rename = {
+                    src: dst for src, dst in CESM_SOURCE_VAR_MAP.items()
+                    if src in ds.data_vars and dst not in ds.data_vars
+                }
+                if rename:
+                    ds = ds.rename(rename)
+                to_drop = [v for v in self._drop_vars if v in ds.data_vars]
+                if to_drop:
+                    ds = ds.drop_vars(to_drop)
+                self._source_ds = ds
+            else:
+                self._source_ds = xr.open_zarr(
+                    self.met_path, chunks=None, drop_variables=self._drop_vars
+                )
         if self._target_ds is None:
-            self._target_ds = xr.open_zarr(self.precip_path, chunks=None)
+            ds = xr.open_zarr(self.precip_path, chunks=None)
+            if self._CESM:
+                rename = {
+                    src: dst for src, dst in CESM_TARGET_VAR_MAP.items()
+                    if src in ds.data_vars and dst not in ds.data_vars
+                }
+                if rename:
+                    ds = ds.rename(rename)
+            self._target_ds = ds
             self._target_vars = list(self._target_ds.data_vars)
 
     # -----------------------------------------------------------------------------

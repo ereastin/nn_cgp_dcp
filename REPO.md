@@ -72,13 +72,29 @@ the tail. The 6-grid/7-grid switch itself is a one-command
   aliased Z3->H, Q->QV, PRECT->precipitation.
 - `baselines.py` — the scoreboard: writes `quantile_levels.json` (head init
   levels) + prints the ladder (global clim / pixel clim / linear-14 /
-  MLP-14). `--grid`, `--n-train`, `--epochs`, `--seed` flags. Rerun per
-  machine; rerun when the grid changes.
+  MLP-14). `--grid`, `--n-train`, `--epochs`, `--seed`, `--split {val,test}`
+  flags. `--split` selects the SCORED split only (default val) — probes are
+  always fit on the seeded train subsample and `quantile_levels.json` is
+  always the train-set levels, so `--split test` is the frozen test-2021
+  ladder without touching the head-init file or the fit. `--drop-qw` runs
+  the deletion-only noQW diagnostic ladder (T850/U850/V850/H550 locals
+  survive, linear-4/MLP-4 rows) — asks whether QV/OMEGA carry marginal info
+  for a simple local probe at all; the full MLP-14 remains the line to beat
+  for every model. Rerun per machine; rerun when the grid changes.
 - `verification.py` — repo-side, locally testable scores for the quantile
   model: `ets` (explicit-threshold, per sample), `brier` (exceedance
   probability), `pinball_per_timestep`, `p_exceed_torch` (matches the
   analysis-notebook `p_exceed` bit-for-bit), `importance_stats` (NaN-aware
   mean/med/IQR/whiskers for box plots).
+- `test_marginal.py` — offline pytest suite (cusnn env; numpy/xarray/
+  netcdf4 only, no cluster data/GPU): exec's the marginal-law cells
+  straight from the notebooks (single source of truth) and checks
+  bit-identity of `_p_exceed_np` vs the original `p_exceed`, the
+  survival/percentile math (incl. analytic uniform-store inversions and
+  the NaN grid-edge semantics), the noleap-cftime day-selection path,
+  `run_exp` end-to-end on synthetic stores/fields, the netCDF product
+  round-trip, and the cross-notebook marginal-law sync. Run:
+  `conda run -n cusnn pytest test_marginal.py -v`.
 - `analysis_utils.py` — xarray helpers (`perturb`, `lat_wtd_mean`,
   `utc_to_lst`-adjacent plotting pieces, `build_exp_note`) + **`perturb_tensor`**:
   the torch-space mirror of `_perturb` ('shuffle' + 'scale'; linear types
@@ -97,7 +113,14 @@ the tail. The 6-grid/7-grid switch itself is a one-command
 - `notebooks/testing.ipynb` — products: `quantile_predictions` -> writes
   `MODEL_QUANT{NOTE}.nc` (vars `q10..q99` + `precip` = model mean field +
   `ref_precip` = observed, all mm/3h; attrs: grid/qvars/space/mode/exp/
-  cesm_exp/population). The legacy `check_accuracy` + `MODEL_PRED` path is
+  cesm_exp/population). The per-channel pinball printed by
+  `quantile_predictions` is in the training's **standardized log1p space**
+  (targets converted from the loader's raw mm — the loader is
+  `standardize=False` and only the met vars are standardized in-cell), so
+  it compares directly to train.ipynb's `lq*` stats and the baselines
+  ladder; PCC/ETS stay in mm. (Fixed Dec 2026: the raw-target version
+  printed ~a_k x mean-mm ramps — test q99 read ~0.2 instead of the true
+  ~0.03-0.05.) The legacy `check_accuracy` + `MODEL_PRED` path is
   **retired** (pointer cell + git history). CESM runs: `CESM_EXP='.CTRL'/'.4K'`
   -> `MODEL_QUANT_CESM.{CTRL,4K}.nc`.
 - `notebooks/precip_analysis.ipynb` — figures. cell 6 loads the stores and
@@ -106,7 +129,29 @@ the tail. The 6-grid/7-grid switch itself is a one-command
   `hov_exceedance`, `hov_pooled_percentile`, `plot_quant_hovmoller` + the
   four Hovmollers (mean pair / exceedance pair / observed band-p90 /
   conditional-q90 panel — read the currency notes in cell 17). LST
-  machinery: `utc_to_lst`, `bin_3hourly`, `wrap_0hr`.
+  machinery: `utc_to_lst`, `bin_3hourly`, `wrap_0hr`. The **marginal-law
+  cell** (after fig 4): `survival` (S(t) = E[p_exceed], the model's
+  predicted marginal survival function; per-cell with `dims=('time',)`),
+  `survival_percentile` (inverse of S), optional `sample_realization`
+  (labeled day-level draws). The **pdf/cdf/extremes cells run on it**:
+  model curves = the predicted marginal law, realized fields counted on
+  the same log10 bin edges (`PDF_EDGES` in the config cell; wet
+  renormalization at `WET_T`) — never histograms of the mean field.
+  Daily pdf/ladder panels are obs-only (per-3h marginals don't identify
+  daily sums). The scaling tail loads
+  `models/{CAM6,<model>}/scaling_{CTRL,4K}.nc` (see scaling.ipynb) ->
+  `plot_scaling` (p99 | Pe | ratio), `plot_frac_change` (dW_W/dT from
+  attrs), `plot_freq_change` (extreme-frequency scaling companion).
+- `notebooks/scaling.ipynb` — O'Gorman scaling **compute step** (cluster):
+  reads the full `MODEL_QUANT_CESM.{CTRL,4K}.nc` stores (both models) +
+  raw CESM LSF/PS on scratch; per product writes
+  `models/{CAM6,<model>}/scaling_{exp}.nc` with per-cell `p99` (3-h
+  marginal percentile: counted for CAM6, inverted from the per-cell
+  survival curve for the NNs), `pexd` (freq of 3-h rain >= t_ext, the
+  CTRL standard), `Pe` (physical scaling estimate on each product's
+  extreme days — CAM6 argmax-of-realized, NNs argmax of daily-mean
+  p_exceed(t_ext)) and dW_W/dT attrs. Raw CESM files keep the '.2K'
+  suffix; products use '4K'.
 - `TrainHelper.py` — checkpoint-on-best-EMA-val (early stop is disabled).
 
 **Stale / partial:**
@@ -114,8 +159,9 @@ the tail. The 6-grid/7-grid switch itself is a one-command
   (SqueezeNet composite), no episode batching, no q_grid. Don't use for real
   runs without porting the notebook config.
 - `train_model.py`, `test_model.py:main()` (wrong arg arity, dead),
-  `notebooks/scaling.ipynb`, `notebooks/scratch.ipynb`, `scratch.py`,
-  `simple2d.py`, `analysis.py`, `get_*.py` — older eras; untouched.
+  `notebooks/scratch.ipynb`, `scratch.py`, `simple2d.py`, `analysis.py`,
+  `get_*.py` — older eras; untouched (`analysis.py`'s
+  `process_scaling`/MODEL_PRED path is superseded by scaling.ipynb).
 
 **Dead / legacy:**
 - `Dummy.py` (output crop mismatch), loss.py's `SqueezeNet`/`neg_pen`/
@@ -164,6 +210,16 @@ composed exceedance (0.032 vs 0.034) — don't build it for amplitude.
    stats, baselines ladder, coverage) stays uniform. The `loss` stat is the
    weighted objective — don't compare across weighting schemes; compare
    per-channel lq values.
+5. **Marginal distributions of rain come from S(t) = E_X[p_exceed(t|X)]**
+   (probabilities composite; invert S for percentiles). NEVER histogram or
+   percentile the mean field — that is the distribution of the regression
+   function (no zero spike, compressed tail, percentiles of nothing). S
+   is a lower bound where the 0.9-floor bites (t below a wet state's q10)
+   and truncates above the population q99 envelope — annotate both ends;
+   the pinned band a=0.1..0.99 is sharp. Day-level model statements
+   (daily pdfs, Rx1day) are NOT identified from per-3h marginals: use
+   day-aggregated probabilities (the scaling day-scores) or a labeled
+   seeded draw (`sample_realization`).
 
 ## 7. Workflows
 
@@ -190,12 +246,22 @@ composed exceedance (0.032 vs 0.034) — don't build it for amplitude.
   3 seeded realizations ~35 min on GPU.  Reading note: small single-level
   deltas with a large whole-var delta = importance distributed across
   levels (vertical correlation), not absent.
+- **Scaling products** (cluster): after the CESM stores exist, run
+  scaling.ipynb top to bottom: opens LSF/PS + the full quant stores,
+  computes per-product p99/pexd/Pe + dW_W/dT, writes
+  `models/{CAM6,<model>}/scaling_{CTRL,4K}.nc`. The CTRL pass defines
+  t_ext; the 4K pass reuses it.
 - **Figures**: precip_analysis.ipynb cell 6 loads `MODEL_QUANT.nc` (both
   models + obs from `ref_precip`); cells 18-21 build (1) observed band-p90
   Hovmoller, (2) model-vs-obs exceedance pair, (3) mean diurnal pair,
   (4) conditional-q90 panel. Threshold defaults to observed wet-p90
   (override `T_EXCEED`). The CESM section reads
-  `MODEL_QUANT_CESM.{CTRL,4K}.nc` as slim single-`precip` views.
+  `MODEL_QUANT_CESM.{CTRL,4K}.nc` as slim single-`precip` views (full
+  channel stores opened alongside for the distribution figures). The
+  pdf/cdf/percentile-ladder cells draw model curves from the marginal law
+  (`survival` cell); the scaling tail reads the `scaling_*.nc` products
+  (the `daily_scaling` loader cell -> plot_scaling / plot_frac_change /
+  plot_freq_change).
 - **Cluster-only imports**: `metrics.py`, `analysis_utils.py` (perturb,
   cum_pcc/cum_ets, lat_wtd_mean) live in `/home/eastinev/ai`, not the repo.
   Local smoke tests stub them.
@@ -227,6 +293,10 @@ Remaining before writeup, in order:
 3. **Frozen test-2021 evaluation** with the full reporting set: fig-2 with
    the climatology line on the panel, per-channel pinball vs ladder table,
    coverage table, fig-3 annotated, q90-channel Hovmoller for propagation.
+   The ladder reference for the test table: `python baselines.py <model>
+   --split test` (probes fit on train, scored on test-2021).  Expect test >
+   val per-channel, growing with level (test-2021 is the wettest year) —
+   year effect, not model regression.
 4. **Run the shuffle battery** (testing.ipynb cells 9-11) on the de-hedged
    checkpoint: `PERTURB_SCORES.npz` holds the raw per-timestep score arrays
    (box plots/outliers straight from these), the tidy CSV carries
@@ -246,3 +316,12 @@ small calibration residual); mean-field convexity overshoot at peak bins;
 event-level conditional-mean blur (physics, not fixable). Do not chase these
 with hyperparameters — they are at or below the noise floor where more
 tuning helps.
+
+Distribution figures (Dec 2026 rewire) now run on the marginal-law
+machinery — pdfs/cdfs/percentile ladders are the predicted marginal law,
+not mean-field histograms (§6 rule 5). Residuals there are grid artifacts,
+annotated on the figures: model curves are lower bounds below wet states'
+conditional q10s and truncate above the q99 envelope; daily model panels
+are omitted by design. CESM-4K products are out-of-sample for the NN
+(MERRA2-era training) — the scaling figure interprets an extrapolation;
+say so in the writeup.

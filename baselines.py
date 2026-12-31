@@ -2,7 +2,8 @@
 """Multi-quantile scoreboard and head-init levels for a model directory.
 
 Step 0 of the multi-quantile plan: fixes the evaluation metric (mean pinball
-over QUANTILE_GRID on the val split, in standardized log1p space) and prints
+over QUANTILE_GRID on the scored split -- val by default, `--split test` for
+the frozen test-2021 ladder, in standardized log1p space) and prints
 the baseline ladder the CNN has to beat:
 
     global per-quantile climatology      one constant field per quantile
@@ -18,12 +19,23 @@ climatology.
 The 14 local features are fixed by design -- they define the ladder: QV at
 900/850/700/550 hPa, OMEGA at 850/700/550, T/U/V at 850, H at 550, 3x3
 neighbourhood means of OMEGA550 and QV850, and the domain-mean OMEGA550, all
-standardized with the model dir's norm_vars.json stats.  The probes are fit
-on a seeded subsample of train timesteps and scored on every val timestep.
+standardized with the model dir's norm_vars.json stats.  The probes are
+ALWAYS fit on a seeded subsample of train timesteps and scored on every
+timestep of the `--split` split; `quantile_levels.json` is always the
+train-set empirical levels regardless of `--split` (a `--split test` run
+rewrites the identical file).
+
+`--drop-qw` runs the DELETION-ONLY restricted ladder for the noQW input
+ablation: the QV/OMEGA features are removed and only T850/U850/V850/H550
+survive (linear-4 / MLP-4 rows).  It is a mechanism diagnostic -- the
+full-feature MLP-14 remains the line to beat for every model, including
+noQW ones; the restricted run asks whether the convective features carry
+marginal information for a simple local probe at all.
 
 Usage (repo root, cusnn env):
     python baselines.py NNall_JJA_F00h [--grid 0.1,0.25,0.5,0.75,0.9,0.95]
                                        [--n-train 2400] [--epochs 12] [--seed 0]
+                                       [--split {val,test}] [--drop-qw]
 
 --grid selects the quantile grid (default: loss.QUANTILE_GRID) and rewrites
 models/<model>/quantile_levels.json + the ladder for it; switching the model
@@ -57,6 +69,18 @@ LAT_HALO = slice(11, 70)     # 53x65 core (rows 14..66) + 3-px halo for nb means
 LON_HALO = slice(37, 108)    # core cols 40..104 + 3-px halo
 CORE = (slice(3, 56), slice(3, 68))
 
+## canonical feature order -- keep in sync with build_features' feats list.
+## The full 14 ARE the ladder.  FEATS_NOQW is the deletion-only ablation
+## subset mirroring the noQW model's input restriction (QV/OMEGA features
+## deleted; the surviving large-scale locals unchanged, nothing invented):
+## the probe-side diagnostic for the input ablation, NOT a new line to beat.
+FEAT_NAMES = ['QV900', 'QV850', 'QV700', 'QV550',
+              'OM850', 'OM700', 'OM550',
+              'T850', 'U850', 'V850', 'H550',
+              'nbOM550', 'nbQV850', 'domOM550']
+FEATS_FULL = list(range(len(FEAT_NAMES)))
+FEATS_NOQW = [FEAT_NAMES.index(n) for n in ('T850', 'U850', 'V850', 'H550')]
+
 
 ## ================================================================================
 def split_mask(split, times, t_strs):
@@ -79,7 +103,11 @@ def nbmean(a):
 
 ## ================================================================================
 def build_features(time_idx, mds, stats):
-    """Standardized 14-feature stack for the given timestep indices -> (N, 14, 53, 65)."""
+    """Standardized 14-feature stack for the given timestep indices -> (N, 14, 53, 65).
+
+    Channel order is FEAT_NAMES (the ladder's fixed feature list, keep in
+    sync).  --drop-qw selects a deletion-only subset AFTER this build, so
+    this function always stacks all 14."""
     sel = mds.isel(time=time_idx, lev=LEV_SEL, lat=LAT_HALO, lon=LON_HALO)
     arr = {v: sel[v].values.astype(np.float32) for v in VARS}
     for v in VARS:
@@ -163,6 +191,12 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--grid', type=str, default=None,
                     help='comma-separated quantile levels (default: loss.QUANTILE_GRID)')
+    ap.add_argument('--split', choices=['val', 'test'], default='val',
+                    help='split the ladder is scored on (default: val); probes are '
+                         'always fit on the train subsample')
+    ap.add_argument('--drop-qw', action='store_true',
+                    help='deletion-only restricted ladder (T/U/V/H 850/550 locals) for '
+                         'the noQW input ablation; the full MLP-14 stays the line to beat')
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -182,8 +216,8 @@ def main():
     tu = (np.log1p(np.clip(tgt, 0, None)) - LOG_MN) / LOG_STD     # standardized targets
 
     tr_m = split_mask('train', times, splits['train'])
-    va_m = split_mask('val', times, splits['val'])
-    print(f'train {tr_m.sum()} | val {va_m.sum()} timesteps | grid {grid}')
+    sc_m = split_mask(args.split, times, splits[args.split])
+    print(f'train {tr_m.sum()} (fit) | {args.split} {sc_m.sum()} (scored) timesteps | grid {grid}')
 
     # ---- climatology baselines + head init levels ----
     levels = np.quantile(tu[tr_m], grid, axis=None)               # global levels (K,)
@@ -205,21 +239,26 @@ def main():
     print('levels (std log1p):', [round(float(v), 4) for v in levels])
 
     res = {}
-    res['global climatology'] = eval_field(levels.astype(np.float32), tu[va_m], dev, grid)
+    res['global climatology'] = eval_field(levels.astype(np.float32), tu[sc_m], dev, grid)
     res['per-pixel climatology'] = eval_field(
-        np.broadcast_to(clim_px.astype(np.float32)[None], (va_m.sum(), K, 53, 65)),
-        tu[va_m], dev, grid)
+        np.broadcast_to(clim_px.astype(np.float32)[None], (sc_m.sum(), K, 53, 65)),
+        tu[sc_m], dev, grid)
 
     # ---- feature probes ----
     rng = np.random.default_rng(args.seed)
     tr_idx = rng.choice(np.flatnonzero(tr_m), size=args.n_train, replace=False)
-    va_idx = np.flatnonzero(va_m)
-    all_idx = np.concatenate([tr_idx, va_idx])
+    sc_idx = np.flatnonzero(sc_m)
+    all_idx = np.concatenate([tr_idx, sc_idx])
+
+    feat_idx = FEATS_NOQW if args.drop_qw else FEATS_FULL
+    F = len(feat_idx)
+    feat_desc = 'noQW deletion-only (T850/U850/V850/H550)' if args.drop_qw else 'full'
+    print(f'features: {F} of 14, {feat_desc}')
 
     print(f'loading inputs for {len(all_idx)} timesteps...', flush=True)
     t0 = time.time()
     mds = xr.open_zarr(MET_ZARR)
-    feats = build_features(all_idx, mds, stats)                    # (N, 14, 53, 65)
+    feats = build_features(all_idx, mds, stats)[:, feat_idx]        # (N, F, 53, 65)
     print(f'  loaded in {time.time() - t0:.0f}s')
 
     Ntr = len(tr_idx)
@@ -228,21 +267,22 @@ def main():
     feats = (feats - mu) / sd
 
     P = 53 * 65
-    X = feats.transpose(0, 2, 3, 1).reshape(-1, 14)              # (N*P, 14)
+    X = feats.transpose(0, 2, 3, 1).reshape(-1, F)                 # (N*P, F)
     Y = tu[all_idx].reshape(-1)                                  # (N*P,)
-    Xtr, Xva = X[:Ntr * P], X[Ntr * P:]
-    Ytr, Yva = Y[:Ntr * P], Y[Ntr * P:]
+    Xtr, Xsc = X[:Ntr * P], X[Ntr * P:]
+    Ytr, Ysc = Y[:Ntr * P], Y[Ntr * P:]
 
-    lin = fit_probe(nn.Linear(14, K), Xtr, Ytr, levels, grid, dev, epochs=args.epochs)
-    res['linear-14'] = eval_rows(lin, Xva, Yva, dev, grid)
+    lin = fit_probe(nn.Linear(F, K), Xtr, Ytr, levels, grid, dev, epochs=args.epochs)
+    res[f'linear-{F}' + (' (noQW)' if args.drop_qw else '')] = eval_rows(lin, Xsc, Ysc, dev, grid)
 
-    mlp = nn.Sequential(nn.Linear(14, 64), nn.GELU(),
+    mlp = nn.Sequential(nn.Linear(F, 64), nn.GELU(),
                         nn.Linear(64, 64), nn.GELU(), nn.Linear(64, K))
     fit_probe(mlp, Xtr, Ytr, levels, grid, dev, epochs=args.epochs)
-    res['MLP-14 (line to beat)'] = eval_rows(mlp, Xva, Yva, dev, grid)
+    res[f'MLP-{F}' + (' (noQW)' if args.drop_qw else ' (line to beat)')] = \
+        eval_rows(mlp, Xsc, Ysc, dev, grid)
 
     # ---- report ----
-    print('\n=== val ladder: mean pinball over grid ===')
+    print(f'\n=== {args.split} ladder: mean pinball over grid ===')
     for name, (m, _) in res.items():
         print(f'{name:26s}: {m:.4f}')
     print('\n=== per-quantile pinball ===')
